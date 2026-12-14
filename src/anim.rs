@@ -318,8 +318,8 @@ struct MarkEnd {
 
 const LEAD_DURATION: f32 = 0.26;
 const TRAIL_DURATION: f32 = 0.26;
-// Trail end arrives 0.1s after the lead end.
-const TRAIL_DELAY: f32 = 0.1;
+// Trail end arrives 0.06s after the lead end.
+const TRAIL_DELAY: f32 = 0.06;
 
 impl MarkEnd {
     fn rest(pos: f32) -> Self {
