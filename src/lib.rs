@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod anim;
+pub mod clipboard;
 pub mod frame;
 pub mod gallery;
 pub mod geom;

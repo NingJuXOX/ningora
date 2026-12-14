@@ -36,6 +36,7 @@ pub const ICON_REFRESH: u32 = 51;
 pub const ICON_CLOSE: u32 = 52;
 pub const ICON_MORE: u32 = 53;
 pub const SWITCH: u32 = 60;
+pub const ROW_SWITCH: u32 = 61;
 pub const CHECK: u32 = 70;
 pub const SLIDER: u32 = 80;
 pub const TIP: u32 = 90;
@@ -89,6 +90,7 @@ const LIVE: &[u32] = &[
     ICON_CLOSE,
     ICON_MORE,
     SWITCH,
+    ROW_SWITCH,
     CHECK,
     SLIDER,
     FIELD_NAME,
@@ -140,6 +142,7 @@ const FOCUS_ORDER: &[u32] = &[
     ICON_CLOSE,
     ICON_MORE,
     SWITCH,
+    ROW_SWITCH,
     CHECK,
     SLIDER,
     FIELD_NAME,
@@ -169,6 +172,7 @@ const DEVICES: [DeviceSample<'static>; 4] = [
         percent: Some(86),
         charging: false,
         status: StatusKind::Online,
+        selected: true,
     },
     DeviceSample {
         name: "头戴耳机",
@@ -176,6 +180,7 @@ const DEVICES: [DeviceSample<'static>; 4] = [
         percent: Some(42),
         charging: true,
         status: StatusKind::Charging,
+        selected: false,
     },
     DeviceSample {
         name: "机械键盘",
@@ -183,6 +188,7 @@ const DEVICES: [DeviceSample<'static>; 4] = [
         percent: Some(12),
         charging: false,
         status: StatusKind::Sleep,
+        selected: false,
     },
     DeviceSample {
         name: "手柄",
@@ -190,6 +196,7 @@ const DEVICES: [DeviceSample<'static>; 4] = [
         percent: None,
         charging: false,
         status: StatusKind::Missing,
+        selected: false,
     },
 ];
 
@@ -699,6 +706,7 @@ impl Gallery {
         y = self.field_block(paint, anchors, area.at(y));
         y = self.tip_block(paint, anchors, area.at(y));
         y = self.divider_block(paint, area.at(y));
+        y = self.row_block(paint, area.at(y));
 
         y += 8.0;
         y = self.section(
@@ -928,6 +936,30 @@ impl Gallery {
             );
         }
         y + 44.0
+    }
+
+    fn row_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
+        let x = block.x;
+        let w = block.w;
+        let mut y = block.y;
+        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "SettingRow");
+        y += 22.0;
+        if block.shows(y, 52.0, self.scroll) {
+            widgets::setting_row(
+                paint,
+                self.at(x, y, (w - 220.0).max(240.0), 52.0),
+                "示例设置行",
+                "标题加说明，右侧留空放控件。",
+            );
+            widgets::switch(
+                paint,
+                self.at(x + w - 120.0, y + 10.0, 56.0, 30.0),
+                1.0,
+                visual_of(&self.anim, ROW_SWITCH, false),
+                Some(ROW_SWITCH),
+            );
+        }
+        y + 60.0
     }
 
     fn check_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {

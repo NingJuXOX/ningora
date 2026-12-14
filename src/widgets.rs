@@ -841,6 +841,7 @@ pub struct DeviceSample<'a> {
     pub percent: Option<u8>,
     pub charging: bool,
     pub status: StatusKind,
+    pub selected: bool,
 }
 
 pub fn device_card(
@@ -868,14 +869,25 @@ pub fn device_card(
         paint.palette.accent,
         visual.hover * 0.45 + visual.focus * 0.35,
     );
-    paint::stroke(
-        paint.target,
-        rect,
-        CARD_RADIUS,
-        border,
-        if visual.disabled { 0.5 } else { 1.0 },
-        1.0,
-    );
+    if sample.selected {
+        paint::stroke(
+            paint.target,
+            rect,
+            CARD_RADIUS,
+            paint.palette.accent,
+            1.5,
+            1.0,
+        );
+    } else {
+        paint::stroke(
+            paint.target,
+            rect,
+            CARD_RADIUS,
+            border,
+            if visual.disabled { 0.5 } else { 1.0 },
+            1.0,
+        );
+    }
     device_icon(
         paint,
         Rect::new(rect.x + 14.0, rect.y + 16.0, 44.0, 44.0),
@@ -1404,6 +1416,51 @@ pub fn muted(paint: &mut Paint<'_>, rect: Rect, label: &str) {
     );
 }
 
+/// A settings row: title on the first line, optional hint below it. Controls
+/// go to the right of `rect`; the row itself only paints the text.
+pub fn setting_row(paint: &mut Paint<'_>, rect: Rect, title: &str, hint: &str) {
+    body_text(paint, Rect::new(rect.x, rect.y, rect.w, 24.0), title);
+    if !hint.is_empty() {
+        muted(paint, Rect::new(rect.x, rect.y + 26.0, rect.w, 22.0), hint);
+    }
+}
+
+/// Win32 virtual-key codes used for caret navigation.
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_RIGHT: u16 = 0x27;
+pub const VK_HOME: u16 = 0x24;
+
+/// Move a caret index by a virtual-key code: Left steps back one, Right steps
+/// forward one, Home jumps to 0, any other key jumps to the end.
+pub fn caret_step(index: usize, len: usize, vk: u16) -> usize {
+    match vk {
+        VK_LEFT => index.saturating_sub(1),
+        VK_RIGHT => index.saturating_add(1).min(len),
+        VK_HOME => 0,
+        _ => len,
+    }
+}
+
+/// Insert `ch` at the caret and return the new caret index (one past `ch`).
+pub fn caret_insert(text: &mut String, caret: usize, ch: char) -> usize {
+    let index = caret.min(text.chars().count());
+    let byte: usize = text.chars().take(index).map(char::len_utf8).sum();
+    text.insert(byte, ch);
+    index + 1
+}
+
+/// Delete the character before the caret and return the new caret index.
+pub fn caret_backspace(text: &mut String, caret: usize) -> usize {
+    if caret == 0 {
+        return 0;
+    }
+    let index = caret.min(text.chars().count());
+    let end: usize = text.chars().take(index).map(char::len_utf8).sum();
+    let start: usize = text.chars().take(index - 1).map(char::len_utf8).sum();
+    text.replace_range(start..end, "");
+    index - 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1421,5 +1478,20 @@ mod tests {
         let slot = nav_slot(narrow, 3, 0);
         let (a, b) = nav_marker_span(narrow, 3, 0);
         assert!(b - a <= slot.w + 0.01, "line overflowed the cell");
+    }
+
+    #[test]
+    fn caret_helpers_move_and_edit() {
+        assert_eq!(caret_step(3, 5, VK_LEFT), 2);
+        assert_eq!(caret_step(0, 5, VK_LEFT), 0);
+        assert_eq!(caret_step(5, 5, VK_RIGHT), 5);
+        assert_eq!(caret_step(2, 5, VK_HOME), 0);
+        assert_eq!(caret_step(2, 5, 0x28), 5);
+        let mut text = String::from("ab");
+        assert_eq!(caret_insert(&mut text, 1, 'X'), 2);
+        assert_eq!(text, "aXb");
+        assert_eq!(caret_backspace(&mut text, 2), 1);
+        assert_eq!(text, "ab");
+        assert_eq!(caret_backspace(&mut text, 0), 0);
     }
 }
