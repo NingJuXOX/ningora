@@ -318,8 +318,8 @@ struct MarkEnd {
 
 const LEAD_DURATION: f32 = 0.26;
 const TRAIL_DURATION: f32 = 0.26;
-// Trail end arrives 0.15s after the lead end.
-const TRAIL_DELAY: f32 = 0.15;
+// Trail end arrives 0.1s after the lead end.
+const TRAIL_DELAY: f32 = 0.1;
 
 impl MarkEnd {
     fn rest(pos: f32) -> Self {
@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn trailing_end_finishes_within_two_tenths() {
+    fn trailing_end_arrives_after_lead_delay() {
         let mut mark = Indicator::new();
         mark.snap(0.0, 30.0);
         mark.retarget(100.0, 130.0);
