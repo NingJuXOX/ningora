@@ -1494,4 +1494,11 @@ mod tests {
         assert_eq!(text, "ab");
         assert_eq!(caret_backspace(&mut text, 0), 0);
     }
+
+    #[test]
+    fn caret_index_clamps_outside_text() {
+        let rect = Rect::new(0.0, 0.0, 240.0, 32.0);
+        assert_eq!(caret_index("abc", rect, -50.0), 0);
+        assert_eq!(caret_index("abc", rect, 500.0), 3);
+    }
 }

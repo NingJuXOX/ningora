@@ -47,8 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, KillTimer, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, MINMAXINFO, MSG,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO,
+    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW,
@@ -93,6 +93,10 @@ pub trait Scene {
     fn set_dpi(&mut self, dpi: u32);
     fn set_system_light(&mut self, light: bool);
     fn hand_cursor(&self) -> bool;
+    /// True when the pointer rests on editable text, so the cursor becomes an I-beam.
+    fn text_cursor(&self) -> bool {
+        false
+    }
     fn dark_caption(&self) -> bool;
     fn frame(&mut self, dt: f32) -> bool;
     fn wants_frames(&self) -> bool;
@@ -598,6 +602,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_SETCURSOR {
+        let text = APP.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|app| app.scene.as_ref())
+                .is_some_and(|scene| scene.text_cursor())
+        });
+        if text {
+            // SAFETY: IDC_IBEAM is a shared system cursor.
+            if let Ok(cursor) = unsafe { LoadCursorW(None, IDC_IBEAM) } {
+                // SAFETY: the cursor handle stays owned by the system.
+                unsafe { SetCursor(cursor) };
+                return LRESULT(1);
+            }
+        }
         let hand = APP.with(|slot| {
             slot.borrow()
                 .as_ref()
