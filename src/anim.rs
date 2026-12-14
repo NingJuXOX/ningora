@@ -316,8 +316,8 @@ struct MarkEnd {
     lead: bool,
 }
 
-const LEAD_SPEED: f32 = 900.0;
-const TRAIL_SPEED: f32 = 700.0;
+const LEAD_DURATION: f32 = 0.26;
+const TRAIL_DURATION: f32 = 0.32;
 // Longer than one 60fps frame, so the first tick still shows the stretch.
 const TRAIL_DELAY: f32 = 0.03;
 
@@ -346,8 +346,7 @@ impl MarkEnd {
             self.duration = 0.0;
             return;
         }
-        let speed = if lead { LEAD_SPEED } else { TRAIL_SPEED };
-        self.duration = travel / speed;
+        self.duration = if lead { LEAD_DURATION } else { TRAIL_DURATION };
         self.delay = if lead { 0.0 } else { TRAIL_DELAY };
     }
 
@@ -559,7 +558,7 @@ mod tests {
             trail_peak <= 100.5,
             "trail should not ring, peak {trail_peak}"
         );
-        assert!(settled_at <= 0.22, "settled at {settled_at}");
+        assert!(settled_at <= 0.40, "settled at {settled_at}");
         let (top, bottom) = mark.span();
         assert!((top - 100.0).abs() < 0.05, "top {top}");
         assert!((bottom - 130.0).abs() < 0.05, "bottom {bottom}");
