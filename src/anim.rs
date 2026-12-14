@@ -296,7 +296,7 @@ pub fn approach(current: f32, goal: f32, dt: f32, duration: f32, min_step: f32) 
 /// Vertical mark. The two ends travel on different clocks so a switch reads as a stretch.
 ///
 /// Both ends ease non-linearly over a time-based span. The leading end overshoots its
-/// goal once and springs back; the trailing end waits 0.03s and eases in place.
+/// goal once and springs back; the trailing end waits 0.15s and eases in place.
 /// A new target starts from the ends' current positions; nothing snaps back to a previous goal.
 pub struct Indicator {
     top: MarkEnd,
@@ -317,9 +317,9 @@ struct MarkEnd {
 }
 
 const LEAD_DURATION: f32 = 0.26;
-const TRAIL_DURATION: f32 = 0.32;
-// Longer than one 60fps frame, so the first tick still shows the stretch.
-const TRAIL_DELAY: f32 = 0.03;
+const TRAIL_DURATION: f32 = 0.26;
+// Trail end arrives 0.15s after the lead end.
+const TRAIL_DELAY: f32 = 0.15;
 
 impl MarkEnd {
     fn rest(pos: f32) -> Self {
@@ -379,7 +379,7 @@ impl MarkEnd {
 /// trailing ends ease out in place (cubic) without ringing.
 fn ease(u: f32, lead: bool) -> f32 {
     if lead {
-        const C1: f32 = 1.70158;
+        const C1: f32 = 1.0;
         const C3: f32 = C1 + 1.0;
         let p = u - 1.0;
         1.0 + C3 * p * p * p + C1 * p * p
@@ -523,7 +523,7 @@ mod tests {
         let mut mark = Indicator::new();
         mark.snap(10.0, 40.0);
         mark.retarget(90.0, 120.0);
-        for _ in 0..6 {
+        for _ in 0..12 {
             mark.tick(1.0 / 60.0);
         }
         let (mid_top, mid_bottom) = mark.span();
@@ -558,7 +558,7 @@ mod tests {
             trail_peak <= 100.5,
             "trail should not ring, peak {trail_peak}"
         );
-        assert!(settled_at <= 0.40, "settled at {settled_at}");
+        assert!(settled_at <= 0.45, "settled at {settled_at}");
         let (top, bottom) = mark.span();
         assert!((top - 100.0).abs() < 0.05, "top {top}");
         assert!((bottom - 130.0).abs() < 0.05, "bottom {bottom}");
