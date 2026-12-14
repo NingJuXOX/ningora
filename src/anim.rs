@@ -295,8 +295,8 @@ pub fn approach(current: f32, goal: f32, dt: f32, duration: f32, min_step: f32) 
 
 /// Vertical mark. The two ends travel on different clocks so a switch reads as a stretch.
 ///
-/// The leading end runs at 900px/s and stops when it arrives. The trailing end waits
-/// 0.03s, then follows at 700px/s. That pause at the goal is the line, not a hitch.
+/// Both ends ease non-linearly over a time-based span. The leading end overshoots its
+/// goal once and springs back; the trailing end waits 0.03s and eases in place.
 /// A new target starts from the ends' current positions; nothing snaps back to a previous goal.
 pub struct Indicator {
     top: MarkEnd,
@@ -308,9 +308,12 @@ pub struct Indicator {
 struct MarkEnd {
     pos: f32,
     goal: f32,
+    origin: f32,
     delay: f32,
-    // Pixels per second toward the goal. Zero once this end has arrived.
-    speed: f32,
+    // Time-based span of the ease; lead ends overshoot once, trail ends do not.
+    duration: f32,
+    t: f32,
+    lead: bool,
 }
 
 const LEAD_SPEED: f32 = 900.0;
@@ -323,27 +326,29 @@ impl MarkEnd {
         Self {
             pos,
             goal: pos,
+            origin: pos,
             delay: 0.0,
-            speed: 0.0,
+            duration: 0.0,
+            t: 0.0,
+            lead: false,
         }
     }
 
     fn aim(&mut self, goal: f32, lead: bool) {
+        self.origin = self.pos;
         self.goal = goal;
+        self.t = 0.0;
+        self.lead = lead;
         let travel = (goal - self.pos).abs();
         if travel < 0.05 {
             self.pos = goal;
             self.delay = 0.0;
-            self.speed = 0.0;
+            self.duration = 0.0;
             return;
         }
-        if lead {
-            self.delay = 0.0;
-            self.speed = LEAD_SPEED;
-        } else {
-            self.delay = TRAIL_DELAY;
-            self.speed = TRAIL_SPEED;
-        }
+        let speed = if lead { LEAD_SPEED } else { TRAIL_SPEED };
+        self.duration = travel / speed;
+        self.delay = if lead { 0.0 } else { TRAIL_DELAY };
     }
 
     fn step(&mut self, dt: f32) -> bool {
@@ -356,28 +361,34 @@ impl MarkEnd {
                 return true;
             }
         }
-        let gap = self.goal - self.pos;
-        if gap.abs() < 0.5 || self.speed <= 0.0 {
+        self.t += dt;
+        let u = (self.t / self.duration.max(0.001)).clamp(0.0, 1.0);
+        if u >= 1.0 {
             self.pos = self.goal;
-            self.speed = 0.0;
             return false;
         }
-        let step = self.speed * dt;
-        if gap.abs() <= step {
-            self.pos = self.goal;
-            self.speed = 0.0;
-            return false;
-        }
-        let dir = if gap > 0.0 { 1.0 } else { -1.0 };
-        self.pos += dir * step;
+        self.pos = self.origin + (self.goal - self.origin) * ease(u, self.lead);
         true
     }
 
     fn settled(&self) -> bool {
-        (self.pos - self.goal).abs() < 0.15 && self.delay <= 0.0
+        self.t >= self.duration
     }
 }
 
+/// Non-linear ease over 0..1. Lead ends spring past the goal once (ease-out back),
+/// trailing ends ease out in place (cubic) without ringing.
+fn ease(u: f32, lead: bool) -> f32 {
+    if lead {
+        const C1: f32 = 1.70158;
+        const C3: f32 = C1 + 1.0;
+        let p = u - 1.0;
+        1.0 + C3 * p * p * p + C1 * p * p
+    } else {
+        let p = 1.0 - u;
+        1.0 - p * p * p
+    }
+}
 impl Indicator {
     pub fn new() -> Self {
         Self {
@@ -526,21 +537,28 @@ mod tests {
     }
 
     #[test]
-    fn marker_settles_promptly_without_ringing() {
+    fn marker_settles_with_lead_overshoot() {
         let mut mark = Indicator::new();
         mark.snap(0.0, 30.0);
         mark.retarget(100.0, 130.0);
-        let mut peak = 30.0_f32;
+        let mut lead_peak = 30.0_f32;
+        let mut trail_peak = 0.0_f32;
         let mut settled_at = 1.0_f32;
         for frame in 0..180 {
             mark.tick(1.0 / 60.0);
-            peak = peak.max(mark.span().1);
+            let (top, bottom) = mark.span();
+            lead_peak = lead_peak.max(bottom);
+            trail_peak = trail_peak.max(top);
             if mark.settled() {
                 settled_at = (frame + 1) as f32 / 60.0;
                 break;
             }
         }
-        assert!(peak <= 130.5, "should not ring, peak {peak}");
+        assert!(lead_peak > 131.0, "lead should overshoot, peak {lead_peak}");
+        assert!(
+            trail_peak <= 100.5,
+            "trail should not ring, peak {trail_peak}"
+        );
         assert!(settled_at <= 0.22, "settled at {settled_at}");
         let (top, bottom) = mark.span();
         assert!((top - 100.0).abs() < 0.05, "top {top}");

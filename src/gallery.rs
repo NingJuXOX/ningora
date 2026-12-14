@@ -935,7 +935,18 @@ impl Gallery {
                 },
             );
         }
-        y + 44.0
+        y += 32.0;
+        if block.shows(y, 24.0, self.scroll) {
+            widgets::switch_label(
+                paint,
+                self.at(x, y, 220.0, 24.0),
+                1.0,
+                Visual::rest(),
+                None,
+                "开机自启",
+            );
+        }
+        y + 30.0
     }
 
     fn row_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
@@ -1091,7 +1102,20 @@ impl Gallery {
             let label = format!("{}%", (self.slider * 100.0).round() as u32);
             widgets::body_text(paint, self.at(rect.right() + 12.0, y, 64.0, 28.0), &label);
         }
-        y + 44.0
+        y += 36.0;
+        if block.shows(y, 28.0, self.scroll) {
+            widgets::slider_span(
+                paint,
+                self.at(x, y, 240.0, 28.0),
+                65.0,
+                0.0,
+                100.0,
+                Visual::rest(),
+                None,
+            );
+            widgets::body_text(paint, self.at(x + 252.0, y, 120.0, 28.0), "65 · 0–100");
+        }
+        y + 34.0
     }
 
     fn field_block(
@@ -1532,6 +1556,7 @@ impl Gallery {
                         visual_of(&self.anim, DIALOG_CANCEL, false),
                     ),
                     ids: (DIALOG_OK, DIALOG_CANCEL),
+                    danger: true,
                 },
             );
         }

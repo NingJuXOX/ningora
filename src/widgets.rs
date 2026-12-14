@@ -190,6 +190,36 @@ pub fn icon_button(
     paint.hit(id, rect, visual, HotKind::Click);
 }
 
+/// Switch with a text label laid out to its left inside `rect`.
+pub fn switch_label(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    knob: f32,
+    visual: Visual,
+    id: Option<u32>,
+    label: &str,
+) {
+    let track_w = rect.h;
+    let track = Rect::new(rect.right() - track_w, rect.y, track_w, rect.h);
+    if !label.is_empty() {
+        let text = Rect::new(rect.x, rect.y, (rect.w - track_w - 12.0).max(0.0), rect.h);
+        let ink = if visual.disabled {
+            paint.palette.muted
+        } else {
+            paint.palette.text
+        };
+        paint::text(
+            paint.target,
+            &paint.fonts.body,
+            label,
+            text,
+            ink,
+            alpha_of(visual),
+        );
+    }
+    switch(paint, track, knob, visual, id);
+}
+
 /// knob is 0..1, already eased by AnimationManager.
 pub fn switch(paint: &mut Paint<'_>, rect: Rect, knob: f32, visual: Visual, id: Option<u32>) {
     let palette = paint.palette;
@@ -415,6 +445,30 @@ pub fn slider_value_at(rect: Rect, x: f32) -> f32 {
     ((x - rect.x - pad) / (rect.w - pad * 2.0).max(1.0)).clamp(0.0, 1.0)
 }
 
+/// Slider over an explicit numeric range; `value` is drawn as given.
+pub fn slider_span(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    value: f32,
+    min: f32,
+    max: f32,
+    visual: Visual,
+    id: Option<u32>,
+) {
+    let span = (max - min).abs().max(f32::EPSILON);
+    let norm = ((value - min) / span).clamp(0.0, 1.0);
+    slider(paint, rect, norm, visual, id);
+}
+
+/// Map a pointer x into `min..max`, snapped to `step`.
+pub fn slider_span_value_at(rect: Rect, x: f32, min: f32, max: f32, step: f32) -> f32 {
+    let span = (max - min).abs().max(f32::EPSILON);
+    let raw = min + slider_value_at(rect, x) * span;
+    if step <= 0.0 {
+        return raw.clamp(min, max);
+    }
+    ((raw / step).round() * step).clamp(min, max)
+}
 pub fn divider(paint: &mut Paint<'_>, rect: Rect, label: Option<&str>) {
     let y = rect.y + rect.h * 0.5;
     if let Some(label) = label {
@@ -1199,6 +1253,8 @@ pub struct Dialog<'a> {
     pub confirm: (Visual, Visual),
     /// Hit ids reported for the confirm and cancel buttons.
     pub ids: (u32, u32),
+    /// Destructive confirmation: the confirm button takes the danger role.
+    pub danger: bool,
 }
 
 pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<'_>) {
@@ -1207,6 +1263,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         body,
         confirm: (ok, cancel),
         ids: (ok_id, cancel_id),
+        danger,
     } = *dialog;
 
     let reveal = reveal.clamp(0.0, 1.0);
@@ -1265,7 +1322,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         paint,
         Rect::new(card.right() - 116.0, card.bottom() - 56.0, 92.0, 34.0),
         "确定",
-        Role::Primary,
+        if danger { Role::Danger } else { Role::Primary },
         ok,
         Some(ok_id),
     );
@@ -1500,5 +1557,14 @@ mod tests {
         let rect = Rect::new(0.0, 0.0, 240.0, 32.0);
         assert_eq!(caret_index("abc", rect, -50.0), 0);
         assert_eq!(caret_index("abc", rect, 500.0), 3);
+    }
+
+    #[test]
+    fn slider_span_snaps_to_step() {
+        let rect = Rect::new(0.0, 0.0, 216.0, 28.0);
+        let v = slider_span_value_at(rect, 108.0, 0.0, 100.0, 5.0);
+        assert!((v - 50.0).abs() < 0.01, "v {v}");
+        let v2 = slider_span_value_at(rect, 70.0, 0.0, 100.0, 5.0);
+        assert!((v2 - 30.0).abs() < 0.01, "v2 {v2}");
     }
 }
