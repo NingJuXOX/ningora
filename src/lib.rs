@@ -1,0 +1,26 @@
+//! Ningora — a Windows Fluent UI component kit built directly on
+//! Direct2D/DirectWrite in immediate mode. No widget tree, no retained state:
+//! a scene closure paints each frame from tokens and animation values.
+//!
+//! Tokens and motion timings are ported from the BatteryTray studio window.
+//!
+//! Run the gallery with: cargo run --bin ningora-gallery
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+pub mod anim;
+pub mod frame;
+pub mod gallery;
+pub mod geom;
+pub mod glyph;
+pub mod hitch;
+pub mod host;
+pub mod interact;
+pub mod paint;
+pub mod theme;
+mod tray_icon;
+pub mod widgets;
+
+pub use anim::AnimationManager;
+pub use host::{run, show_error};
+pub use theme::{Theme, ThemeMode, ACCENTS};
