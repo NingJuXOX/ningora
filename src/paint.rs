@@ -439,8 +439,10 @@ pub fn stroke(
     let Some(paint) = brush(target, rgb, alpha) else {
         return;
     };
+    // Snap to whole device pixels so all four edges cover identically.
+    let snapped = Rect::new(rect.x.round(), rect.y.round(), rect.w.round(), rect.h.round());
     let rounded = D2D1_ROUNDED_RECT {
-        rect: rect_f(rect),
+        rect: rect_f(snapped),
         radiusX: radius,
         radiusY: radius,
     };
