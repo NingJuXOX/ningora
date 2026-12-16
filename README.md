@@ -32,7 +32,7 @@ Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite �
 
 ```toml
 [dependencies]
-ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.1.7" }
+ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.1.8" }
 ```
 
 本地联调可临时换 `path = "../ningora"`，或用 `[patch]` 覆盖；验证完还原 tag。
@@ -85,4 +85,4 @@ cargo run --bin ningora-gallery
 ## 测试与门禁
 
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（40 项）在 CI 全跑；提交前本地跑齐再推。
-- 版本约定：改动推 main 后打 tag（如 `v0.1.7`）；下游项目以 git tag 依赖，先推库再推下游。
+- 版本约定：改动推 main 后打 tag（如 `v0.1.8`）；下游项目以 git tag 依赖，先推库再推下游。
