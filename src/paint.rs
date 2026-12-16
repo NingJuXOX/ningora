@@ -396,7 +396,8 @@ fn brush(target: &ID2D1HwndRenderTarget, rgb: [u8; 3], alpha: f32) -> Option<ID2
     BRUSHES.with(|slot| {
         let mut cache = slot.borrow_mut();
         if cache.len() >= 160 {
-            cache.clear();
+            let drop = evict_before_insert(cache.len(), 160);
+            cache.drain(..drop);
         }
         cache.push((key, brush.clone()));
     });
@@ -440,7 +441,12 @@ pub fn stroke(
         return;
     };
     // Snap to whole device pixels so all four edges cover identically.
-    let snapped = Rect::new(rect.x.round(), rect.y.round(), rect.w.round(), rect.h.round());
+    let snapped = Rect::new(
+        rect.x.round(),
+        rect.y.round(),
+        rect.w.round(),
+        rect.h.round(),
+    );
     let rounded = D2D1_ROUNDED_RECT {
         rect: rect_f(snapped),
         radiusX: radius,
