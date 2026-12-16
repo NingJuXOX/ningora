@@ -1,8 +1,8 @@
-# Ningora
+<h1 align="center">Ningora</h1>
 
 Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite 上，即时模式——没有控件树、没有保留状态，一个场景每帧从设计令牌和动画值里画出来。仅依赖 `windows` crate，Rust 2021。
 
-![gallery](assets/gallery.png)
+<p align="center"><img src="assets/gallery.png" alt="ningora 展示页"></p>
 
 上图为 `ningora-gallery` 展示页：顶栏主题切换与主题色、DPI 芯片、组件的五态并排（默认/悬停/按下/禁用/焦点）。
 
