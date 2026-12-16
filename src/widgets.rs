@@ -553,7 +553,7 @@ pub fn text_field(
         paint.palette.control,
         1.0,
     );
-    paint::stroke(paint.target, rect, CONTROL_RADIUS, border, 1.0, 1.0);
+    paint::stroke(paint.target, rect, CONTROL_RADIUS, border, 1.5, 1.0);
     let text_rect = Rect::new(rect.x + 12.0, rect.y, (rect.w - 20.0).max(8.0), rect.h);
     paint::clip_push(paint.target, rect.inset(8.0));
     if value.is_empty() && !editing {
