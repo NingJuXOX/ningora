@@ -43,6 +43,21 @@ fn press_mix(color: [u8; 3], palette: &Palette, visual: Visual) -> [u8; 3] {
     mix(color, palette.bg, visual.press * 0.25)
 }
 
+/// Equal-width border by construction: fill frame color, then inset-fill the inner color.
+pub fn frame(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    radius: f32,
+    border: [u8; 3],
+    alpha: f32,
+    width: f32,
+    inner: [u8; 3],
+    inner_alpha: f32,
+) {
+    paint::fill(paint.target, rect, radius, border, alpha);
+    paint::fill(paint.target, rect.inset(width), (radius - width).max(0.0), inner, inner_alpha);
+}
+
 pub fn button(
     paint: &mut Paint<'_>,
     rect: Rect,
@@ -75,13 +90,6 @@ pub fn button(
             Role::Subtle => palette.text,
         }
     };
-    paint::fill(
-        paint.target,
-        rect,
-        CONTROL_RADIUS,
-        fill_color,
-        alpha_of(visual),
-    );
     if !matches!(role, Role::Primary) {
         let border = if visual.disabled {
             palette.line
@@ -90,14 +98,9 @@ pub fn button(
         } else {
             mix(palette.line, palette.muted, 0.22 + visual.hover * 0.3)
         };
-        paint::stroke(
-            paint.target,
-            rect,
-            CONTROL_RADIUS,
-            border,
-            alpha_of(visual),
-            1.0,
-        );
+        frame(paint, rect, CONTROL_RADIUS, border, alpha_of(visual), 2.0, fill_color, alpha_of(visual));
+    } else {
+        paint::fill(paint.target, rect, CONTROL_RADIUS, fill_color, alpha_of(visual));
     }
     paint::text(
         paint.target,
@@ -151,21 +154,7 @@ pub fn icon_button(
     } else {
         palette.text
     };
-    paint::fill(
-        paint.target,
-        rect,
-        CONTROL_RADIUS,
-        fill_color,
-        alpha_of(visual),
-    );
-    paint::stroke(
-        paint.target,
-        rect,
-        CONTROL_RADIUS,
-        mix(palette.line, palette.muted, 0.2 + visual.hover * 0.35),
-        alpha_of(visual),
-        1.0,
-    );
+    frame(paint, rect, CONTROL_RADIUS, mix(palette.line, palette.muted, 0.2 + visual.hover * 0.35), alpha_of(visual), 2.0, fill_color, alpha_of(visual));
     if let Some(mark) = fluent_mark(glyph) {
         paint::text(
             paint.target,
@@ -546,14 +535,7 @@ pub fn text_field(
             0.15 + visual.hover * 0.25,
         )
     };
-    paint::fill(
-        paint.target,
-        rect,
-        CONTROL_RADIUS,
-        paint.palette.control,
-        1.0,
-    );
-    paint::stroke(paint.target, rect, CONTROL_RADIUS, border, 1.5, 1.0);
+    frame(paint, rect, CONTROL_RADIUS, border, 1.0, 2.0, paint.palette.control, 1.0);
     let text_rect = Rect::new(rect.x + 12.0, rect.y, (rect.w - 20.0).max(8.0), rect.h);
     paint::clip_push(paint.target, rect.inset(8.0));
     if value.is_empty() && !editing {
@@ -612,15 +594,7 @@ pub fn text_area(
     id: Option<u32>,
 ) -> f32 {
     let radius = CONTROL_RADIUS;
-    paint::fill(paint.target, rect, radius, paint.palette.control, 1.0);
-    paint::stroke(
-        paint.target,
-        rect,
-        radius,
-        mix(paint.palette.line, paint.palette.accent, visual.focus),
-        1.0,
-        1.0,
-    );
+    frame(paint, rect, radius, mix(paint.palette.line, paint.palette.accent, visual.focus), 1.0, 2.0, paint.palette.control, 1.0);
     let inner = rect.inset(10.0);
     let content = paint::area_height(value, inner.w);
     paint::clip_push(paint.target, inner);
@@ -1285,15 +1259,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         220.0,
     );
     paint::shadow(paint.target, card, CARD_RADIUS, &paint.palette);
-    paint::fill(paint.target, card, CARD_RADIUS, paint.palette.card, reveal);
-    paint::stroke(
-        paint.target,
-        card,
-        CARD_RADIUS,
-        paint.palette.line,
-        reveal,
-        1.0,
-    );
+    frame(paint, card, CARD_RADIUS, paint.palette.line, reveal, 2.0, paint.palette.card, reveal);
     paint::text(
         paint.target,
         &paint.fonts.title,
@@ -1335,14 +1301,7 @@ pub fn toast_bubble(paint: &mut Paint<'_>, rect: Rect, label: &str, reveal: f32)
     }
     let rect = Rect::new(rect.x, rect.y + (1.0 - reveal) * 8.0, rect.w, rect.h);
     paint::shadow(paint.target, rect, 8.0, &paint.palette);
-    paint::fill(
-        paint.target,
-        rect,
-        8.0,
-        mix(paint.palette.card, paint.palette.accent, 0.08),
-        0.96 * reveal,
-    );
-    paint::stroke(paint.target, rect, 8.0, paint.palette.line, reveal, 1.0);
+    frame(paint, rect, 8.0, paint.palette.line, reveal, 2.0, mix(paint.palette.card, paint.palette.accent, 0.08), 0.96 * reveal);
     paint::fill(
         paint.target,
         Rect::new(rect.x + 12.0, rect.y + 14.0, 6.0, 6.0),
@@ -1372,8 +1331,7 @@ pub fn popover(
     }
     let row_h = 36.0;
     paint::shadow(paint.target, rect, 8.0, &paint.palette);
-    paint::fill(paint.target, rect, 8.0, paint.palette.card, 0.98 * reveal);
-    paint::stroke(paint.target, rect, 8.0, paint.palette.line, reveal, 1.0);
+    frame(paint, rect, 8.0, paint.palette.line, reveal, 2.0, paint.palette.card, 0.98 * reveal);
     for (index, (label, visual, id)) in rows.iter().enumerate() {
         let row = Rect::new(
             rect.x + 6.0,
