@@ -44,6 +44,7 @@ fn press_mix(color: [u8; 3], palette: &Palette, visual: Visual) -> [u8; 3] {
 }
 
 /// Equal-width border by construction: fill frame color, then inset-fill the inner color.
+#[allow(clippy::too_many_arguments)]
 pub fn frame(
     paint: &mut Paint<'_>,
     rect: Rect,
