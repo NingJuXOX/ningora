@@ -19,6 +19,7 @@ Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite �
 |---|---|
 | `paint.rs` | D2D 笔刷/画刷缓存与绘制原语；笔刷按 (brush, 参数) 缓存，容量满时淘汰一半而非全清 |
 | `widgets.rs` | 控件几何与状态：按钮、开关、滑块、输入框、菜单、对话框、卡片、边框帧（`frame()`） |
+| `text_edit.rs` | 多行输入框 `TextEdit` 的编辑状态（光标、锚点、选区、滚动）与绘制 `text_area()`：输入、退格、粘贴、拖选、Ctrl+A/C/V、Shift+方向键 |
 | `anim.rs` | `AnimationManager` 与轨道（线性/指数趋近/smoothstep），悬停、按下、主题交叉淡化等令牌时长 |
 | `host.rs` | 窗口创建、消息循环、D2D/DWrite 目标、帧节拍（pacer）、DPI 处理 |
 | `geom.rs` | 矩形/圆角/命中几何工具 |

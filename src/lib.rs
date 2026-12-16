@@ -18,6 +18,7 @@ pub mod hitch;
 pub mod host;
 pub mod interact;
 pub mod paint;
+pub mod text_edit;
 pub mod theme;
 mod tray_icon;
 pub mod widgets;
