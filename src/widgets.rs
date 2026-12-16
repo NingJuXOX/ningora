@@ -707,6 +707,42 @@ pub fn battery_indicator(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>,
     );
 }
 
+/// Vertical battery with the percent label inside the body.
+pub fn battery_vertical(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
+    let body_w = 30.0;
+    let body_h = (rect.h - 8.0).clamp(40.0, 72.0);
+    let body = Rect::new(rect.x + (rect.w - body_w) * 0.5, rect.y + 8.0, body_w, body_h);
+    let nub = Rect::new(body.x + body_w * 0.5 - 5.0, body.y - 6.0, 10.0, 5.0);
+    paint::fill(paint.target, nub, 1.5, paint.palette.muted, 1.0);
+    frame(paint, body, 4.0, paint.palette.muted, 1.0, 1.5, paint.palette.control, 1.0);
+    let color = level_color(&paint.palette, percent, charging);
+    if let Some(value) = percent {
+        let inner = body.inset(3.0);
+        let h = inner.h * (f32::from(value) / 100.0).clamp(0.0, 1.0);
+        if h > 0.5 {
+            paint::fill(
+                paint.target,
+                Rect::new(inner.x, inner.bottom() - h, inner.w, h),
+                1.5,
+                color,
+                1.0,
+            );
+        }
+    }
+    let label = match percent {
+        Some(value) => format!("{value}%"),
+        None => "--".to_owned(),
+    };
+    paint::text(
+        paint.target,
+        &paint.fonts.caption_center,
+        &label,
+        body,
+        paint.palette.text,
+        1.0,
+    );
+}
+
 pub fn battery_progress(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
     let label_w = 44.0;
     let track = Rect::new(
