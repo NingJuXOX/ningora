@@ -308,11 +308,17 @@ impl TextEdit {
 ///
 /// Draws the frame, the selection highlight under the text, the wrapped text,
 /// the caret while `focused`, the scrollbar when the content is taller than
-/// the area, and the focus ring. Returns the full content height.
+/// the area, and the focus ring. `placeholder` is drawn inside the box while
+/// the value is empty and the area is unfocused; it is never stored text.
+/// Returns the full content height.
+// Eight args: paint/rect/value/placeholder/edit/focused/visual/id — the
+// placeholder is a draw-time hint, keeping it inline avoids a wrapper struct.
+#[allow(clippy::too_many_arguments)]
 pub fn text_area(
     paint: &mut Paint<'_>,
     rect: Rect,
     value: &str,
+    placeholder: &str,
     edit: &mut TextEdit,
     focused: bool,
     visual: Visual,
@@ -368,6 +374,16 @@ pub fn text_area(
                 );
             }
         }
+    }
+    if !placeholder.is_empty() && value.is_empty() && !focused {
+        paint::text(
+            paint.target,
+            &paint.fonts.body,
+            placeholder,
+            Rect::new(inner.x, inner.y - edit.scroll, inner.w, 22.0),
+            paint.palette.muted,
+            1.0,
+        );
     }
     paint::draw_area(
         paint.target,

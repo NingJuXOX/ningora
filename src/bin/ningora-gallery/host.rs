@@ -1,13 +1,18 @@
-//! Gallery window. DIP layout, real DPI, and the same high-resolution frame clock as the studio.
+//! `ningora-gallery` 展示页专用窗口宿主与基准测试（`--bench`）。
 //!
+//! 本文件属于展示页 bin（`src/bin/ningora-gallery/`），不编入 `ningora` 库；
+//! 产品场景走库里的 `ningora::frame::run_scene`。展示页与产品窗口各有一套宿主，
+//! 改窗口生命周期、DPI 或消息泵时两处都要检查。
+//!
+//! Gallery window. DIP layout, real DPI, and the same high-resolution frame clock as the studio.
 //! The studio forces dpi to 96 and sizes the window with ui_scale. This page does the
 //! opposite on purpose: the user can switch 100/125/150/175/200 and follow the monitor,
 //! and Direct2D is told the real DPI so text and strokes stay sharp.
 
 use crate::gallery::Gallery;
-use crate::geom::{physical, to_dip};
-use crate::paint::{self, Fonts};
-use crate::theme::system_light;
+use ningora::geom::{physical, to_dip};
+use ningora::paint::{self, Fonts};
+use ningora::theme::system_light;
 use std::cell::RefCell;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -790,7 +795,7 @@ fn paint_window(hwnd: HWND) {
         }
         // Immersive dark mode is a synchronous DWM call. Applying it while the
         // light track is still moving stalls the fade once, at the 0.5 crossing.
-        let light = crate::anim::TrackId::new(crate::anim::THEME_ID, crate::anim::CH_LIGHT);
+        let light = ningora::anim::TrackId::new(ningora::anim::THEME_ID, ningora::anim::CH_LIGHT);
         let moving = (app.gallery.anim.get(light) - app.gallery.anim.goal(light)).abs() > 0.02;
         if !moving {
             let dark = app.gallery.theme.palette(&app.gallery.anim).dark;

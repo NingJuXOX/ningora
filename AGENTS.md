@@ -1,0 +1,36 @@
+# ningora 维护导航
+
+纯 UI 组件库（Direct2D/DirectWrite 即时模式），**不依赖 BatteryTray**，也不要把业务数据/状态塞进来；需要业务值时由调用方通过参数/回调/场景状态传入。工作区 `../AGENTS.md` 的版本、推送、tag 规则优先。
+
+## 先分清两套“宿主”
+
+- **产品窗口** → `src/frame.rs`：`Scene` trait 与 `run_scene`，BatteryTray 面板走这里。
+- **展示页** → `src/bin/ningora-gallery/{main,gallery,host}.rs`：**bin 自己的模块，不编入 `ningora` 库**。`main.rs` 是 bin crate 根（`mod gallery; mod host;`），通过库名 `ningora::...` 使用组件和绘制原语；`host::run` 启动展示页并支持 `--bench`。库根不再导出 `run`/`show_error`，产品入口只有 `ningora::frame::{run_scene, Scene}`。
+- 两套宿主目前各自实现 DPI/建窗/消息循环/帧节拍；改窗口生命周期、DPI 或输入泵时同时检查库里的 `src/frame.rs` 与展示页 bin 的 `host.rs`。
+
+## 按改动类型定位
+
+| 要改什么 | 先看文件 | 入口符号 / 说明 |
+| --- | --- | --- |
+| 某个控件的外观/尺寸/状态样式 | `src/widgets/` 四模块 | 对外仍是 `widgets::` 一个名字空间（mod.rs `pub use`）。`controls`：`frame`、`button`、`icon_button`、`switch`/`switch_label`、`checkbox`、`slider` 系、`toggle`/`icon_row`/`setting_switch_row`；`layout`：`Flex`、`divider`、`nav_slot`/`navigation`、`stepper`、`plate`、`dialog`/`Dialog`、`popover`/`toast_bubble`/`tooltip_bubble`；`media`：`battery_*`、`device_icon`、`device_card`/`DeviceSample`、`status_badge`、`connection_status`、`card`；`text`：`text_field`/`text_area`、`caret_*`、`section_title`/`caption`/`body_*`/`muted`/`setting_row`。`Paint`、命中入口 `hit`（`pub(crate)`）、`Scroll` 与单元测试在 `widgets/mod.rs`。 |
+| 控件状态如何由交互驱动 | `src/interact.rs` | `Visual`（hover/press/focus/disabled）、`Hot`/`HotKind` 命中记录、`hit_at`、`visual_of`/`sync_visual`；`Role`、`Glyph`、`StatusKind`、`LinkState`、`CheckMark` 等组件枚举。静态样本传强制 `Visual` 且不传 id；活控件传 id 并写入 `paint.hits`，由宿主场景查 `hit_at`。控件自己不拥有计时器。 |
+| 颜色、圆角、字体等设计令牌 | `src/theme.rs` | `Theme`/`ThemeMode`/`Palette`/`ACCENTS`、`CARD_RADIUS`/`CONTROL_RADIUS`/`PILL_RADIUS`、`dark_palette`/`light_palette`/`blend`、`level_color`、`system_light`。控件不写死颜色；换肤/主题色改这里与 `anim.rs` 的过渡令牌。 |
+| 悬停/按下/主题切换等动画时序 | `src/anim.rs` | `AnimationManager`、`TrackId`、`Motion`、`Indicator`、渠道常量 `CH_HOVER`/`CH_PRESS`/`CH_FOCUS`/`CH_VALUE`/`CH_REVEAL`/`CH_LIGHT`/`CH_ACCENT_*`，时长令牌 `HOVER`/`PRESS`/`FOCUS`/`REVEAL`/`TIP_ARM`/`THEME`/`KNOB`/`RAIL`。组件无私有计时器。 |
+| D2D 原语、文字排版、图片/笔刷缓存 | `src/paint.rs` | `Fonts`；`fill`/`stroke`/`ellipse`/`line`/`text`；文字测量/命中 `text_prefix_width`/`text_hit_index`、多行 `draw_area`/`area_*`；`image`/`image_size`、`drop_brushes`；裁剪 `clip_*`、`fade_mask`、`bar_shadow`/`shadow`、`focus_ring`。含性能计量埋点 `meter_*`。 |
+| 多行输入框编辑行为 | `src/text_edit.rs`、`src/clipboard.rs`、`src/paint.rs` | `TextEdit` 光标/选区/滚动与键盘、鼠标拖选、粘贴等状态机；对应绘制见该文件与 `paint::draw_area`/`area_*`；剪贴板 `CF_UNICODETEXT` 封装在 `clipboard.rs`。BatteryTray 设置页的文本/协议输入通过 `ningora::text_edit::TextEdit` 接线。 |
+| 内置设备剪影/字形 | `src/glyph.rs`、`src/tray_icon.rs` | `glyph.rs`：`Coverage`、`draw_shape`、`device_glyph_rgba`、`glyph_alpha`，托盘图标（BatteryTray `icon.rs`）与面板卡片共用同一套轮廓。`tray_icon.rs`：`draw`/`drop_bitmaps`，只是给 `widgets::device_icon` 缓存的 D2D alpha 位图，**不是** Windows 通知区图标实现。 |
+| 展示页内容/状态/自测页 | `src/bin/ningora-gallery/gallery.rs` | `Gallery`：主题/主题色切换、DPI 芯片、组件五态样本、键盘/鼠标演示等；bin 内部模块，不编入库。 |
+| 展示页宿主、DPI 选择、bench | `src/bin/ningora-gallery/host.rs`、`src/bin/ningora-gallery/main.rs` | `host::run()` 建 `NingoraGallery` 窗口、跑消息循环/帧节拍、支持 `--bench` 并输出统计；`main.rs` 是 bin crate 根，调用 `host::run()`。**不是产品宿主，也不在库 API 中**。 |
+| 产品窗口：场景协议、消息循环、DPI/输入、帧节拍 | `src/frame.rs` | `Scene`（`title`、`class_name`、`design_size`/`min_size`、`attach`、`set_dpi`/`set_system_light`、`frame`/`wants_frames`、`pointer_*`/`wheel`/`key`/`insert_char`、`paint`、`idle`、`on_presented`、`needs_flush`/`flush`）与 `run_scene`；窗口创建、消息泵、`FramePacer`、D2D 目标创建/重建、DPI 与标题栏深色处理都在该文件。 |
+| 几何、颜色插值、弹出层定位 | `src/geom.rs` | `Rect`、`smoothstep`、`mix`、`luma`/`ink_on`、`place_popup`、DIP/像素换算 `physical`/`to_dip`。 |
+| 帧卡顿诊断 | `src/hitch.rs` | 呈现帧停顿检测器（`Presented`、`report`、`failed`、`segment_name` 等），由 BatteryTray 的 `--anim-probe` 探针通过 `ningora::hitch` 使用；不打开窗口、不承载控件逻辑。 |
+
+## 改前提醒
+
+- **影响面**：`widgets.rs`/`theme.rs`/`paint.rs` 的改动会同时影响 BatteryTray 面板和 `ningora-gallery`；先看 `src/bin/ningora-gallery/gallery.rs` 里对应的五态样本，再回 BatteryTray 验证面板。
+- **不要在库里 import BatteryTray**；新数据需求走参数/回调/场景状态（`Scene` 实现由下游持有业务状态）。
+- **单线程/线程局部假设**：渲染、命中、动画在同一窗口线程；缓存多为 `thread_local`/`RefCell`（如 `paint.rs` 的笔刷/布局缓存、`tray_icon.rs` 的位图缓存）。新增缓存记得在目标重建时清理（`paint::drop_brushes` 等）。
+- **Lint 红线**：`Cargo.toml` 拒绝 `unwrap`/`expect`/`panic`，`unsafe` 必须有安全说明；`cargo clippy --all-targets -- -D warnings`。
+- **测试**：widgets 的单元测试集中在 `src/widgets/mod.rs` 底部（跨模块符号都走 re-export，测试放这里最省导入）；其余多数在各自文件底部 `#[cfg(test)] mod tests`。跑 `cargo test`，提交前 `cargo fmt --check` / clippy / 测试。
+- **widgets 模块纪律**：子模块间复用用 `use super::...`（`Paint`、`controls::{frame, press_mix}` 等）；新增跨模块私有助手改 `pub(crate)`，不要放开成 `pub`；每模块只导入自己用到的令牌/原语，clippy 红线会抓多余导入。
+- **改库后下游联动**：BatteryTray 以 git tag 依赖 ningora；本地联调可临时 `path = "../ningora"`，发布顺序与升版规则看 `../AGENTS.md`。

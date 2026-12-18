@@ -86,17 +86,20 @@ fn evict_before_insert(len: usize, cap: usize) -> usize {
     }
 }
 
-pub(crate) fn meter_set(on: bool) {
+/// Enables or disables per-frame paint timing for the gallery benchmark.
+pub fn meter_set(on: bool) {
     METER.with(|slot| slot.set(on));
 }
 
-pub(crate) fn meter_reset() {
+/// Clears accumulated paint timings.
+pub fn meter_reset() {
     TEXT_NS.with(|slot| slot.set(0));
     SHADOW_NS.with(|slot| slot.set(0));
     BODY_NS.with(|slot| slot.set(0));
 }
 
-pub(crate) fn meter_stamp() -> Option<Instant> {
+/// Starts timing a paint stage when metering is enabled.
+pub fn meter_stamp() -> Option<Instant> {
     METER.with(|slot| {
         if slot.get() {
             Some(Instant::now())
@@ -106,14 +109,16 @@ pub(crate) fn meter_stamp() -> Option<Instant> {
     })
 }
 
-pub(crate) fn meter_add_body(start: Option<Instant>) {
+/// Adds the elapsed time since `start` to the body total; no-op when `None`.
+pub fn meter_add_body(start: Option<Instant>) {
     let Some(start) = start else {
         return;
     };
     BODY_NS.with(|slot| slot.set(slot.get().saturating_add(elapsed_ns(start))));
 }
 
-pub(crate) fn meter_parts() -> (u64, u64, u64) {
+/// Returns `(text_ns, shadow_ns, body_ns)` accumulated since the last reset.
+pub fn meter_parts() -> (u64, u64, u64) {
     (
         TEXT_NS.with(|slot| slot.get()),
         SHADOW_NS.with(|slot| slot.get()),

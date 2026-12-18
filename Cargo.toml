@@ -1,6 +1,6 @@
 [package]
 name = "ningora"
-version = "0.1.8"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -9,7 +9,7 @@ description = "Ningora — Windows D2D/DirectWrite immediate-mode Fluent UI comp
 
 [[bin]]
 name = "ningora-gallery"
-path = "src/main.rs"
+path = "src/bin/ningora-gallery/main.rs"
 
 [dependencies]
 windows = { version = "0.58", features = [

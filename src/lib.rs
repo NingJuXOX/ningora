@@ -5,17 +5,17 @@
 //! Tokens and motion timings are ported from the BatteryTray studio window.
 //!
 //! Run the gallery with: cargo run --bin ningora-gallery
+//! The showcase and its own window host live in `src/bin/ningora-gallery/`,
+//! outside this library's API.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod anim;
 pub mod clipboard;
 pub mod frame;
-pub mod gallery;
 pub mod geom;
 pub mod glyph;
 pub mod hitch;
-pub mod host;
 pub mod interact;
 pub mod paint;
 pub mod text_edit;
@@ -24,5 +24,4 @@ mod tray_icon;
 pub mod widgets;
 
 pub use anim::AnimationManager;
-pub use host::{run, show_error};
 pub use theme::{Theme, ThemeMode, ACCENTS};

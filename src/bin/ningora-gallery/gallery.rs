@@ -1,17 +1,17 @@
 //! Showcase page. It owns the theme, the clock, and every live value.
 //! Widgets only paint. That keeps hover, press, and focus in one place.
 
-use crate::anim::{
+use ningora::anim::{
     AnimationManager, Indicator, TrackId, CH_ARM, CH_REVEAL, CH_VALUE, KNOB, RAIL, REVEAL, TIP_ARM,
 };
-use crate::geom::{place_popup, Rect};
-use crate::interact::{
+use ningora::geom::{place_popup, Rect};
+use ningora::interact::{
     hit_at, sync_visual, visual_of, CheckMark, Glyph, Hot, HotKind, LinkState, Role, StatusKind,
     Visual,
 };
-use crate::paint::{self, Fonts};
-use crate::theme::{Theme, ThemeMode, ACCENTS};
-use crate::widgets::{self, caret_index, slider_value_at, DeviceSample, MarkSide, Paint};
+use ningora::paint::{self, Fonts};
+use ningora::theme::{Theme, ThemeMode, ACCENTS};
+use ningora::widgets::{self, caret_index, slider_value_at, DeviceSample, MarkSide, Paint};
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 
@@ -1557,6 +1557,8 @@ impl Gallery {
                     ),
                     ids: (DIALOG_OK, DIALOG_CANCEL),
                     danger: true,
+                    extra: None,
+                    confirm_label: "",
                 },
             );
         }
@@ -1996,7 +1998,7 @@ fn remember(anchors: &mut Vec<(u32, Rect)>, id: u32, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anim::{TrackId, CH_REVEAL};
+    use ningora::anim::{TrackId, CH_REVEAL};
 
     #[test]
     fn accent_and_dpi_clicks() {
