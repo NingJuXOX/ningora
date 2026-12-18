@@ -40,6 +40,10 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
+use windows::Win32::UI::Input::Ime::{
+    ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
+    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -50,9 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO,
     MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
 const IDLE_TIMER: usize = 1;
@@ -97,6 +101,12 @@ pub trait Scene {
     fn text_cursor(&self) -> bool {
         false
     }
+    /// Caret line rect in DIP client coordinates while a text field is focused.
+    /// The host anchors the IME composition and candidate windows to it.
+    fn ime_caret(&self) -> Option<crate::geom::Rect> {
+        None
+    }
+
     fn dark_caption(&self) -> bool;
     fn frame(&mut self, dt: f32) -> bool;
     fn wants_frames(&self) -> bool;
@@ -633,6 +643,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: forwards the untouched message parameters to the default window procedure.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+
+    if msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION {
+        // Anchor the IME windows before DefWindowProcW creates or updates them.
+        sync_ime_window(hwnd);
+    }
+
     if msg == WM_MOUSEMOVE
         || msg == WM_LBUTTONDOWN
         || msg == WM_LBUTTONUP
@@ -747,6 +763,47 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         })
     {
         invalidate(hwnd);
+    }
+}
+
+/// Places the IME composition window at the caret and the candidate list just
+/// below it. IMM32 takes client-area pixels of the window that owns the input
+/// context, so DIP scene coordinates are scaled by the render DPI here.
+fn sync_ime_window(hwnd: HWND) {
+    let found = APP.with(|slot| {
+        let guard = slot.borrow();
+        let app = guard.as_ref()?;
+        let caret = app.scene.as_ref()?.ime_caret()?;
+        Some((caret, app.render_dpi))
+    });
+    let Some((caret, dpi)) = found else {
+        return;
+    };
+    let x = physical(caret.x, dpi);
+    let top = physical(caret.y, dpi);
+    let below = physical(caret.bottom(), dpi) + physical(2.0, dpi);
+    // SAFETY: hwnd is this module's window. The IMM context is checked for
+    // validity and released with the same window; both form structs are valid
+    // locals for the duration of their calls.
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc.is_invalid() {
+            return;
+        }
+        let composition = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: POINT { x, y: top },
+            rcArea: RECT::default(),
+        };
+        let _composition = ImmSetCompositionWindow(himc, &composition);
+        let candidate = CANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: CFS_CANDIDATEPOS,
+            ptCurrentPos: POINT { x, y: below },
+            rcArea: RECT::default(),
+        };
+        let _candidate = ImmSetCandidateWindow(himc, &candidate);
+        let _released = ImmReleaseContext(hwnd, himc);
     }
 }
 

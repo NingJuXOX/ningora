@@ -79,6 +79,19 @@ impl TextEdit {
         }
     }
 
+    /// Caret rect in window client coordinates (DIP), clamped to the visible
+    /// interior. `None` before the first paint laid the area out.
+    pub fn caret_rect(&self, text: &str) -> Option<Rect> {
+        if self.bounds.w <= 0.0 || self.bounds.h <= 0.0 {
+            return None;
+        }
+        let inner = self.bounds.inset(10.0);
+        let width = (self.bounds.w - 20.0).max(8.0);
+        let (x, y) = paint::area_caret(text, width, self.caret);
+        let top = (inner.y - self.scroll + y).clamp(inner.y, (inner.bottom() - 22.0).max(inner.y));
+        Some(Rect::new(inner.x + x, top, 1.5, 22.0))
+    }
+
     fn sync(&mut self, len: usize) {
         self.caret = self.caret.min(len);
         self.anchor = self.anchor.min(len);
