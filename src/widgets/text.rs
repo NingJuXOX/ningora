@@ -103,66 +103,17 @@ pub fn text_area(
     visual: Visual,
     id: Option<u32>,
 ) -> f32 {
-    let radius = CONTROL_RADIUS;
-    frame(
+    let mut edit = crate::text_edit::TextEdit::at(caret.unwrap_or(0), scroll);
+    crate::text_edit::text_area(
         paint,
         rect,
-        radius,
-        mix(paint.palette.line, paint.palette.accent, visual.focus),
-        1.0,
-        1.0,
-        paint.palette.control,
-        1.0,
-    );
-    let inner = rect.inset(10.0);
-    let content = paint::area_height(value, inner.w);
-    paint::clip_push(paint.target, inner);
-    paint::draw_area(
-        paint.target,
         value,
-        inner.x,
-        inner.y - scroll,
-        inner.w,
-        paint.palette.text,
-        1.0,
-    );
-    if let Some(index) = caret {
-        let (x, y) = paint::area_caret(value, inner.w, index);
-        let caret_y = inner.y - scroll + y;
-        if caret_y < inner.bottom() && caret_y + 22.0 > inner.y {
-            paint::fill(
-                paint.target,
-                Rect::new(inner.x + x, caret_y, 1.5, 22.0),
-                0.0,
-                paint.palette.accent,
-                1.0,
-            );
-        }
-    }
-    paint::clip_pop(paint.target);
-    if content > inner.h + 1.0 {
-        let track = Rect::new(rect.right() - 8.0, rect.y + 6.0, 4.0, rect.h - 12.0);
-        paint::fill(paint.target, track, 2.0, paint.palette.line, 0.7);
-        let thumb_h = (track.h * inner.h / content).clamp(18.0, track.h);
-        let span = (content - inner.h).max(1.0);
-        let thumb_y = track.y + (track.h - thumb_h) * (scroll / span).clamp(0.0, 1.0);
-        paint::fill(
-            paint.target,
-            Rect::new(track.x, thumb_y, track.w, thumb_h),
-            2.0,
-            paint.palette.muted,
-            0.9,
-        );
-    }
-    paint::focus_ring(
-        paint.target,
-        rect,
-        radius,
-        paint.palette.accent,
-        visual.focus,
-    );
-    paint.hit(id, rect, visual, HotKind::Click);
-    content
+        "",
+        &mut edit,
+        caret.is_some(),
+        visual,
+        id,
+    )
 }
 
 pub fn section_title(paint: &mut Paint<'_>, rect: Rect, title: &str, hint: &str) {
@@ -244,6 +195,18 @@ pub fn muted(paint: &mut Paint<'_>, rect: Rect, label: &str) {
         paint.palette.muted,
         1.0,
     );
+}
+
+/// Append a theme-coloured hint after a left-aligned caption.
+pub fn accent_suffix(paint: &mut Paint<'_>, rect: Rect, caption: &str, hint: &str) {
+    let font = &paint.fonts.caption;
+    if let Some((width, _)) = paint::measure_text(font, caption, None) {
+        let offset = width.ceil() + 10.0;
+        if offset < rect.w {
+            let tail = Rect::new(rect.x + offset, rect.y, rect.w - offset, rect.h);
+            paint::text(paint.target, font, hint, tail, paint.palette.accent, 1.0);
+        }
+    }
 }
 
 /// A settings row: title on the first line, optional hint below it. Controls

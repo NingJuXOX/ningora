@@ -423,11 +423,10 @@ fn arrange<T: LayoutElement>(
         available_width,
     );
     let content_w = nonneg(width - pad_w);
-    let content_measure = node.measure(Some(content_w), meter);
     let explicit_or_forced_h = forced_height.or_else(|| style.height.resolve(available_height));
     let height = if let Some(value) = explicit_or_forced_h {
         clamp_dimension(value, style.min_height, style.max_height, available_height)
-    } else if let Some(content) = content_measure {
+    } else if let Some(content) = node.measure(Some(content_w), meter) {
         clamp_dimension(
             nonneg(content.height) + pad_h,
             style.min_height,
@@ -445,7 +444,7 @@ fn arrange<T: LayoutElement>(
         )
     };
     let content_h = nonneg(height - pad_h);
-    let inner = if node.measure(Some(content_w), meter).is_some() {
+    let inner = if node.children().is_empty() {
         Vec::new()
     } else {
         layout_children(node, content_w, Some(content_h), meter).children
@@ -535,7 +534,17 @@ fn layout_children<T: LayoutElement>(
         let (min_main, max_main) = main_min_max(child_style, horizontal, inner_main);
         minimums.push(min_main);
         maximums.push(max_main);
-        let basis = child_style.flex_basis.resolve(inner_main);
+        // A fixed main size already gives the basis. Avoid laying out its
+        // entire subtree just to read that one dimension back.
+        let main = if horizontal {
+            child_style.width
+        } else {
+            child_style.height
+        };
+        let basis = child_style
+            .flex_basis
+            .resolve(inner_main)
+            .or_else(|| main.resolve(None));
         let base = if let Some(explicit_basis) = basis {
             explicit_basis + main_margin(child_style, horizontal)
         } else if horizontal {

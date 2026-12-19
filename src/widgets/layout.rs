@@ -366,6 +366,37 @@ pub fn navigation(paint: &mut Paint<'_>, rect: Rect, nav: &Nav<'_>) {
     }
 }
 
+/// Shared bounds for painting, pointer routing and accessibility.
+pub struct DialogLayout {
+    pub card: Rect,
+    pub cancel: Rect,
+    pub extra: Option<Rect>,
+    pub confirm: Rect,
+}
+
+pub fn dialog_layout(client: Rect, reveal: f32, has_extra: bool) -> DialogLayout {
+    let card = Rect::new(
+        client.x + (client.w - 420.0) * 0.5,
+        client.y + (client.h - 220.0) * 0.5 + (1.0 - reveal.clamp(0.0, 1.0)) * 10.0,
+        420.0,
+        220.0,
+    );
+    let button = |slot: f32| {
+        Rect::new(
+            card.right() - 116.0 - slot * 104.0,
+            card.bottom() - 56.0,
+            92.0,
+            34.0,
+        )
+    };
+    DialogLayout {
+        card,
+        cancel: button(if has_extra { 2.0 } else { 1.0 }),
+        extra: has_extra.then(|| button(1.0)),
+        confirm: button(0.0),
+    }
+}
+
 /// Content and action wiring of a modal dialog.
 pub struct Dialog<'a> {
     pub title: &'a str,
@@ -406,12 +437,8 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         [0x08, 0x10, 0x18],
         scrim * reveal,
     );
-    let card = Rect::new(
-        client.x + (client.w - 420.0) * 0.5,
-        client.y + (client.h - 220.0) * 0.5 + (1.0 - reveal) * 10.0,
-        420.0,
-        220.0,
-    );
+    let layout = dialog_layout(client, reveal, extra.is_some());
+    let card = layout.card;
     paint::shadow(paint.target, card, CARD_RADIUS, &paint.palette);
     frame(
         paint,
@@ -439,28 +466,16 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         paint.palette.muted,
         reveal,
     );
-    let cancel_x = if extra.is_some() {
-        card.right() - 324.0
-    } else {
-        card.right() - 220.0
-    };
     button(
         paint,
-        Rect::new(cancel_x, card.bottom() - 56.0, 92.0, 34.0),
+        layout.cancel,
         "取消",
         Role::Subtle,
         cancel,
         Some(cancel_id),
     );
-    if let Some((label, role, visual, id)) = extra {
-        button(
-            paint,
-            Rect::new(card.right() - 220.0, card.bottom() - 56.0, 92.0, 34.0),
-            label,
-            role,
-            visual,
-            Some(id),
-        );
+    if let (Some(bounds), Some((label, role, visual, id))) = (layout.extra, extra) {
+        button(paint, bounds, label, role, visual, Some(id));
     }
     let confirm_label = if confirm_label.is_empty() {
         "确定"
@@ -469,7 +484,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
     };
     button(
         paint,
-        Rect::new(card.right() - 116.0, card.bottom() - 56.0, 92.0, 34.0),
+        layout.confirm,
         confirm_label,
         if danger { Role::Danger } else { Role::Primary },
         ok,

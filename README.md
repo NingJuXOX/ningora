@@ -166,7 +166,7 @@ app.edit.key(&mut app.protocol, vk, shift, ctrl);  // 方向键/全选等
 
 ```toml
 [dependencies]
-ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.1.8" }
+ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.3.0" }
 ```
 
 本地联调可临时换 `path = "../ningora"`，或用 `[patch]` 覆盖；验证完还原 tag。

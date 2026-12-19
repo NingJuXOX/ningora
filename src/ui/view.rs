@@ -10,7 +10,7 @@ use crate::geom::Rect;
 use crate::interact::{Role, Visual};
 use std::rc::Rc;
 
-type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>, Rect, Visual)>;
+pub(super) type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>, Rect, Visual)>;
 
 /// What a node paints. Text roles map to the existing DirectWrite fonts;
 /// controls delegate to the established immediate-mode widgets.

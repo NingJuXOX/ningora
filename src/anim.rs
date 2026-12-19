@@ -107,6 +107,15 @@ impl AnimationManager {
         self.tracks.binary_search_by(|(key, _)| key.cmp(&id))
     }
 
+    pub(crate) fn retain_controls(&mut self, mut keep: impl FnMut(u32) -> bool) {
+        self.tracks.retain(|(id, _)| keep(id.control));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
     pub fn get(&self, id: TrackId) -> f32 {
         match self.index(id) {
             Ok(index) => self.tracks[index].1.value,
@@ -153,7 +162,6 @@ impl AnimationManager {
 
     /// Set the destination. A repeated call with the same goal does not restart the ease.
     pub fn set_goal(&mut self, id: TrackId, goal: f32, motion: Motion) {
-        let now = Instant::now();
         match self.index(id) {
             Ok(index) => {
                 let track = &mut self.tracks[index].1;
@@ -164,7 +172,7 @@ impl AnimationManager {
                 }
                 if matches!(motion, Motion::Smooth { .. }) {
                     track.origin = track.value;
-                    track.started = now;
+                    track.started = Instant::now();
                 }
                 track.goal = goal;
             }
@@ -176,7 +184,7 @@ impl AnimationManager {
                         value: 0.0,
                         goal,
                         origin: 0.0,
-                        started: now,
+                        started: Instant::now(),
                         motion,
                     },
                 ),
@@ -302,6 +310,13 @@ pub struct Indicator {
     top: MarkEnd,
     bottom: MarkEnd,
     armed: bool,
+}
+
+/// Incoming page motion sampled from the vertical navigation marker.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageTransition {
+    pub offset_y: f32,
+    pub fade: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -435,6 +450,24 @@ impl Indicator {
         (self.top.pos, self.bottom.pos)
     }
 
+    /// Use the leading end's clock so interrupted navigation has only one
+    /// destination. The incoming page settles before the marker's trailing end.
+    pub fn page_transition(&self) -> PageTransition {
+        let (lead, direction) = if self.bottom.lead {
+            (self.bottom, 1.0)
+        } else {
+            (self.top, -1.0)
+        };
+        if self.settled() {
+            return PageTransition::default();
+        }
+        let remaining = (1.0 - lead.t / LEAD_DURATION).max(0.0);
+        PageTransition {
+            offset_y: direction * 18.0 * remaining.powi(3),
+            fade: 0.85 * remaining.powi(2),
+        }
+    }
+
     pub fn settled(&self) -> bool {
         self.top.settled() && self.bottom.settled()
     }
@@ -491,6 +524,27 @@ mod tests {
             anim.tick(start, 1.0 / 60.0);
         }
         assert!((anim.get(id) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn page_motion_follows_navigation_and_reverses_without_restarting_on_paint() {
+        let mut marker = Indicator::new();
+        marker.retarget(10.0, 38.0);
+        assert_eq!(marker.page_transition(), PageTransition::default());
+        marker.retarget(180.0, 208.0);
+        let start = marker.page_transition();
+        marker.tick(0.05);
+        marker.retarget(180.0, 208.0);
+        let mid = marker.page_transition();
+        assert!(mid.offset_y > 0.0 && mid.offset_y < start.offset_y);
+        assert!(mid.fade > 0.0 && mid.fade < start.fade);
+        marker.retarget(10.0, 38.0);
+        assert!(marker.page_transition().offset_y < 0.0);
+        for _ in 0..8 {
+            marker.tick(0.05);
+        }
+        assert_eq!(marker.page_transition(), PageTransition::default());
+        assert!(marker.settled());
     }
 
     #[test]

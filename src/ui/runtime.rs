@@ -1,6 +1,8 @@
 //! Stateful runtime for the declarative view tree: layout, hit testing, focus,
 //! animation and event emission. Rendering still uses the proven widgets.
 
+mod reorder;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
@@ -21,6 +23,8 @@ use super::a11y::{AccessibilityNode, AccessibilityRole};
 use super::layout::{
     compute_content_layout, compute_layout, FontRole, LayoutBox, Size2, TextMeasure, TextRequest,
 };
+use super::view::{CustomRender, NodeKind, TextFilter, View};
+use reorder::Reorder;
 
 #[derive(Clone, Copy)]
 struct Point {
@@ -32,8 +36,8 @@ struct DrawContext<'a> {
     target: &'a ID2D1HwndRenderTarget,
     fonts: &'a Fonts,
     palette: Palette,
+    lifted: Option<(CustomRender, Rect, f32)>,
 }
-use super::view::{NodeKind, TextFilter, View};
 
 /// Stable identity of a view node. Derived from its parent id and either its
 /// explicit key or its sibling index. Not a memory address; safe to store.
@@ -137,6 +141,7 @@ struct TextCursor {
 }
 
 struct ControlEntry<M> {
+    bounds: Rect,
     kind: ControlKind<M>,
     key: Option<String>,
     disabled: bool,
@@ -203,17 +208,17 @@ pub struct Ui<M> {
     pointer: (f32, f32),
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
+    reorder: Option<Reorder<M>>,
     dragging: Option<NodeId>,
     drag_value: Option<f32>,
     focus: Option<NodeId>,
     hits: Vec<HitTarget>,
     controls: HashMap<NodeId, ControlEntry<M>>,
     focus_order: Vec<NodeId>,
-    focus_bounds: HashMap<NodeId, Rect>,
     accessibility: Vec<AccessibilityNode>,
     known_controls: HashSet<NodeId>,
-    seen: HashSet<NodeId>,
     last_layout: Option<LayoutBox>,
+    prepared_at: Option<Instant>,
     events: Vec<UiEvent<M>>,
     text_cursors: HashMap<NodeId, TextCursor>,
     text_edits: HashMap<NodeId, TextEdit>,
@@ -230,17 +235,17 @@ impl<M> Ui<M> {
             pointer: (0.0, 0.0),
             hovered: None,
             pressed: None,
+            reorder: None,
             dragging: None,
             drag_value: None,
             focus: None,
             hits: Vec::new(),
             controls: HashMap::new(),
             focus_order: Vec::new(),
-            focus_bounds: HashMap::new(),
             accessibility: Vec::new(),
             known_controls: HashSet::new(),
-            seen: HashSet::new(),
             last_layout: None,
+            prepared_at: None,
             events: Vec::new(),
             text_cursors: HashMap::new(),
             text_edits: HashMap::new(),
@@ -253,6 +258,12 @@ impl<M> Ui<M> {
 
     pub fn last_layout(&self) -> Option<&LayoutBox> {
         self.last_layout.as_ref()
+    }
+
+    /// End of layout and interaction preparation, before drawing the last
+    /// painted view. Only recorded when the paint meter is enabled.
+    pub fn prepared_at(&self) -> Option<Instant> {
+        self.prepared_at
     }
 
     /// Accessibility snapshot from the latest layout, in view order. Hosts
@@ -271,6 +282,19 @@ impl<M> Ui<M> {
     pub fn hovered(&self) -> Option<NodeId> {
         self.hovered
     }
+
+    /// Keys of the pressed control and a different drop target under the
+    /// pointer. Query before pointer_up releases capture. Both must be visible.
+    pub fn drag_keys(&self, x: f32, y: f32) -> Option<(&str, &str)> {
+        let source = self.pressed?;
+        let target = self.hit_at_point(x, y)?.id;
+        if source == target {
+            return None;
+        }
+        let key = |id| self.controls.get(&id)?.key.as_deref();
+        Some((key(source)?, key(target)?))
+    }
+
     pub fn focused(&self) -> Option<NodeId> {
         self.focus
     }
@@ -296,7 +320,7 @@ impl<M> Ui<M> {
             .is_some_and(|hit| matches!(hit.kind, HitKind::TextInput | HitKind::TextArea))
     }
     pub fn wants_frames(&self) -> bool {
-        self.anim.moving()
+        self.anim.moving() || self.reorder.as_ref().is_some_and(|drag| drag.anim.moving())
     }
 
     /// Caret rectangle in window coordinates from the most recent scrolled
@@ -361,11 +385,15 @@ impl<M> Ui<M> {
             return;
         }
         self.scroll_y = next;
+        if let Some(drag) = &mut self.reorder {
+            drag.scroll(shift);
+            drag.update(self.pointer.0, self.pointer.1, self.hit_clip);
+        }
         for hit in &mut self.hits {
             hit.rect.y += shift;
         }
-        for rect in self.focus_bounds.values_mut() {
-            rect.y += shift;
+        for control in self.controls.values_mut() {
+            control.bounds.y += shift;
         }
         if let Some(caret) = self.text_caret.as_mut() {
             caret.y += shift;
@@ -379,7 +407,8 @@ impl<M> Ui<M> {
         if self.scroll_max <= 0.0 {
             return;
         }
-        let (Some(viewport), Some(bounds)) = (self.hit_clip, self.focus_bounds.get(&id).copied())
+        let (Some(viewport), Some(bounds)) =
+            (self.hit_clip, self.controls.get(&id).map(|c| c.bounds))
         else {
             return;
         };
@@ -420,7 +449,11 @@ impl<M> Ui<M> {
     /// Advance control animations. The host supplies a monotonic `now` and a
     /// clamped dt; callers keep painting only while `wants_frames()` is true.
     pub fn tick(&mut self, now: Instant, dt: f32) -> bool {
-        self.anim.tick(now, dt)
+        let reordering = self
+            .reorder
+            .as_mut()
+            .is_some_and(|drag| drag.anim.tick(now, dt));
+        self.anim.tick(now, dt) || reordering
     }
 
     pub fn take_events(&mut self) -> Vec<UiEvent<M>> {
@@ -481,6 +514,13 @@ impl<M> Ui<M> {
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        if let Some(drag) = &mut self.reorder {
+            drag.update(x, y, self.hit_clip);
+            if drag.dragging() {
+                self.set_hover(self.pressed);
+                return;
+            }
+        }
         let hovered = self.hit_at_point(x, y).map(|hit| hit.id);
         self.set_hover(hovered);
         if let Some(pressed) = self.pressed {
@@ -524,6 +564,7 @@ impl<M> Ui<M> {
     }
 
     pub fn pointer_down(&mut self, x: f32, y: f32) {
+        self.reorder = None;
         self.pointer = (x, y);
         let Some(hit) = self.hit_at_point(x, y) else {
             return;
@@ -622,9 +663,7 @@ impl<M> Ui<M> {
         self.hits.clear();
         self.controls.clear();
         self.focus_order.clear();
-        self.focus_bounds.clear();
         self.accessibility.clear();
-        self.seen.clear();
         self.text_caret = None;
         self.collect(view, layout, ROOT_SEED, 0, origin_x, origin_y);
         if let Some(focus) = self.focus {
@@ -640,8 +679,12 @@ impl<M> Ui<M> {
             }
         }
         if let Some(pressed) = self.pressed {
-            if self.hit_of(pressed).is_none() {
+            if self.hit_of(pressed).is_none()
+                && !(self.reorder.is_some()
+                    && self.controls.get(&pressed).is_some_and(|c| !c.disabled))
+            {
                 self.pressed = None;
+                self.set_channel(pressed, CH_PRESS, 0.0, PRESS);
             }
         }
         if let Some(dragging) = self.dragging {
@@ -653,22 +696,23 @@ impl<M> Ui<M> {
                 self.drag_value = None;
             }
         }
-        self.known_controls.retain(|id| self.seen.contains(id));
-        self.text_edits.retain(|id, _| self.seen.contains(id));
-        self.text_cursors.retain(|id, cursor| {
-            if !self.seen.contains(id) {
-                return false;
-            }
-            let length = self
-                .controls
+        self.sync_reorder();
+        if self.known_controls.len() != self.controls.len() {
+            self.known_controls
+                .retain(|id| self.controls.contains_key(id));
+            // Keep off-screen controls. Only a change in membership needs a sweep.
+            let live: HashSet<_> = self.known_controls.iter().map(|id| id.anim_id()).collect();
+            self.anim.retain_controls(|id| live.contains(&id));
+        }
+        self.text_edits.retain(|id, _| {
+            self.controls
                 .get(id)
-                .map(|entry| match &entry.kind {
-                    ControlKind::TextInput { value, .. } => value.chars().count(),
-                    _ => 0,
-                })
-                .unwrap_or(0);
-            cursor.caret = cursor.caret.min(length);
-            true
+                .is_some_and(|c| matches!(c.kind, ControlKind::TextArea { .. }))
+        });
+        self.text_cursors.retain(|id, _| {
+            self.controls
+                .get(id)
+                .is_some_and(|c| matches!(c.kind, ControlKind::TextInput { .. }))
         });
     }
 
@@ -682,135 +726,102 @@ impl<M> Ui<M> {
         origin_y: f32,
     ) {
         let id = NodeId::child(parent, index, view.key.as_deref());
-        self.seen.insert(id);
         let rect = Rect::new(
             origin_x + layout.rect.x,
             origin_y + layout.rect.y,
             layout.rect.w,
             layout.rect.h,
         );
-        let mut control_entry: Option<ControlEntry<M>> = None;
-        let mut hit_kind: Option<HitKind> = None;
-        let mut value_goal: Option<f32> = None;
-        match &view.kind {
-            NodeKind::Button { action, .. } => {
-                let disabled = view.disabled || action.is_none();
-                control_entry = Some(ControlEntry {
-                    kind: ControlKind::Button {
+        let mut value_goal = None;
+        let mut disabled = view.disabled;
+        let control = match &view.kind {
+            NodeKind::Button { action, .. }
+            | NodeKind::Custom {
+                action: action @ Some(_),
+                ..
+            } => {
+                disabled |= action.is_none();
+                Some((
+                    ControlKind::Button {
                         action: action.clone(),
                     },
-                    key: view.key.clone(),
-                    disabled,
-                });
-                if !disabled {
-                    hit_kind = Some(HitKind::Button);
-                }
+                    HitKind::Button,
+                ))
             }
             NodeKind::Switch { value, action } => {
-                let disabled = view.disabled || action.is_none();
-                control_entry = Some(ControlEntry {
-                    kind: ControlKind::Toggle {
+                disabled |= action.is_none();
+                value_goal = Some(if *value { 1.0 } else { 0.0 });
+                Some((
+                    ControlKind::Toggle {
                         action: action.clone(),
                     },
-                    key: view.key.clone(),
-                    disabled,
-                });
-                if !disabled {
-                    hit_kind = Some(HitKind::Toggle);
-                }
-                value_goal = Some(if *value { 1.0 } else { 0.0 });
+                    HitKind::Toggle,
+                ))
             }
-            NodeKind::Slider { value, on_change } => {
-                let disabled = view.disabled || on_change.is_none();
-                if let Some(callback) = on_change.clone() {
-                    control_entry = Some(ControlEntry {
-                        kind: ControlKind::Slider {
-                            on_change: callback,
-                            value: value.clamp(0.0, 1.0),
-                        },
-                        key: view.key.clone(),
-                        disabled,
-                    });
-                    if !disabled {
-                        hit_kind = Some(HitKind::Slider);
-                    }
-                    value_goal = Some(value.clamp(0.0, 1.0));
-                }
+            NodeKind::Slider {
+                value,
+                on_change: Some(callback),
+            } => {
+                let value = value.clamp(0.0, 1.0);
+                value_goal = Some(value);
+                Some((
+                    ControlKind::Slider {
+                        on_change: callback.clone(),
+                        value,
+                    },
+                    HitKind::Slider,
+                ))
             }
             NodeKind::TextInput {
                 value,
                 filter,
-                on_change,
-                placeholder: _,
+                on_change: Some(callback),
+                ..
             } => {
-                if let Some(callback) = on_change.clone() {
-                    let disabled = view.disabled;
-                    let value = filter.clean(value);
-                    let length = value.chars().count();
-                    self.text_cursors
-                        .entry(id)
-                        .or_insert(TextCursor { caret: length });
-                    control_entry = Some(ControlEntry {
-                        kind: ControlKind::TextInput {
-                            value,
-                            filter: *filter,
-                            on_change: callback,
-                        },
-                        key: view.key.clone(),
-                        disabled,
-                    });
-                    if !disabled {
-                        hit_kind = Some(HitKind::TextInput);
-                    }
-                }
+                let value = filter.clean(value);
+                let length = value.chars().count();
+                let cursor = self
+                    .text_cursors
+                    .entry(id)
+                    .or_insert(TextCursor { caret: length });
+                cursor.caret = cursor.caret.min(length);
+                Some((
+                    ControlKind::TextInput {
+                        value,
+                        filter: *filter,
+                        on_change: callback.clone(),
+                    },
+                    HitKind::TextInput,
+                ))
             }
             NodeKind::TextArea {
                 value,
-                on_change,
-                placeholder: _,
+                on_change: Some(callback),
+                ..
             } => {
-                if let Some(callback) = on_change.clone() {
-                    let disabled = view.disabled;
-                    self.text_edits.entry(id).or_insert_with(|| {
-                        let mut edit = TextEdit::new();
-                        edit.reset(value);
-                        edit
-                    });
-                    control_entry = Some(ControlEntry {
-                        kind: ControlKind::TextArea {
-                            value: value.clone(),
-                            on_change: callback,
-                        },
-                        key: view.key.clone(),
-                        disabled,
-                    });
-                    if !disabled {
-                        hit_kind = Some(HitKind::TextArea);
-                    }
-                }
+                self.text_edits.entry(id).or_insert_with(|| {
+                    let mut edit = TextEdit::new();
+                    edit.reset(value);
+                    edit
+                });
+                Some((
+                    ControlKind::TextArea {
+                        value: value.clone(),
+                        on_change: callback.clone(),
+                    },
+                    HitKind::TextArea,
+                ))
             }
-            NodeKind::Container
-            | NodeKind::Text { .. }
-            | NodeKind::Swatch { .. }
-            | NodeKind::Divider => {}
-            NodeKind::Custom { action, .. } => {
-                if let Some(action) = action {
-                    control_entry = Some(ControlEntry {
-                        kind: ControlKind::Button {
-                            action: Some(action.clone()),
-                        },
-                        key: view.key.clone(),
-                        disabled: view.disabled,
-                    });
-                    if !view.disabled {
-                        hit_kind = Some(HitKind::Button);
-                    }
-                }
-            }
-        }
-        if let Some(entry) = control_entry {
+            _ => None,
+        };
+        if let Some((kind, hit_kind)) = control {
+            let entry = ControlEntry {
+                kind,
+                key: view.key.clone(),
+                disabled,
+                bounds: rect,
+            };
             let aid = id.anim_id();
-            let disabled = entry.disabled;
             let is_new = self.known_controls.insert(id);
             if let Some(goal) = value_goal {
                 let track = TrackId::new(aid, CH_VALUE);
@@ -840,7 +851,7 @@ impl<M> Ui<M> {
             self.anim
                 .set_goal(TrackId::new(aid, CH_FOCUS), focus_goal, FOCUS);
             self.controls.insert(id, entry);
-            if let Some(hit_kind) = hit_kind {
+            if !disabled {
                 let visible = self
                     .hit_clip
                     .map_or(Some(rect), |clip| intersect(rect, clip));
@@ -854,7 +865,6 @@ impl<M> Ui<M> {
                 // Tab order includes controls outside the viewport. The full
                 // rectangle lets keyboard navigation bring them into view.
                 self.focus_order.push(id);
-                self.focus_bounds.insert(id, rect);
             }
         }
         let parent_id = if parent == ROOT_SEED {
@@ -1035,7 +1045,7 @@ impl<M> Ui<M> {
         self.scroll_y = 0.0;
         self.scroll_max = 0.0;
         self.paint_layout(
-            view, &layout, target, fonts, palette, viewport, origin_x, origin_y, 0.0,
+            view, layout, target, fonts, palette, viewport, origin_x, origin_y, 0.0,
         );
     }
 
@@ -1059,7 +1069,7 @@ impl<M> Ui<M> {
         self.scroll_y = self.scroll_y.clamp(0.0, self.scroll_max);
         self.paint_layout(
             view,
-            &layout,
+            layout,
             target,
             fonts,
             palette,
@@ -1075,7 +1085,7 @@ impl<M> Ui<M> {
     fn paint_layout(
         &mut self,
         view: &View<M>,
-        layout: &LayoutBox,
+        layout: LayoutBox,
         target: &ID2D1HwndRenderTarget,
         fonts: &Fonts,
         palette: Palette,
@@ -1087,26 +1097,40 @@ impl<M> Ui<M> {
         let clip = Rect::new(origin_x, origin_y, viewport.width, viewport.height);
         let content_y = origin_y - scroll_y;
         self.hit_clip = Some(clip);
-        self.prepare(view, layout, origin_x, content_y);
-        self.last_layout = Some(layout.clone());
-        let context = DrawContext {
+        self.prepare(view, &layout, origin_x, content_y);
+        self.prepared_at = paint::meter_stamp();
+        let mut context = DrawContext {
             target,
             fonts,
             palette,
+            lifted: None,
         };
         paint::clip_push(target, clip);
         self.draw(
             view,
-            layout,
+            &layout,
             ROOT_SEED,
             0,
             Point {
                 x: origin_x,
                 y: content_y,
             },
-            &context,
+            &mut context,
         );
+        if let Some((render, rect, radius)) = context.lifted {
+            let mut hits = Vec::new();
+            let mut paint = widgets::Paint {
+                target,
+                fonts,
+                palette,
+                hits: &mut hits,
+            };
+            paint::shadow(target, rect, radius, &palette);
+            render(&mut paint, rect, Visual::pressed());
+            paint::stroke(target, rect.inset(0.75), radius, palette.accent, 1.0, 1.5);
+        }
         paint::clip_pop(target);
+        self.last_layout = Some(layout);
     }
 
     fn draw(
@@ -1116,7 +1140,7 @@ impl<M> Ui<M> {
         parent: u64,
         index: usize,
         origin: Point,
-        context: &DrawContext<'_>,
+        context: &mut DrawContext<'_>,
     ) {
         let target = context.target;
         let fonts = context.fonts;
@@ -1148,6 +1172,13 @@ impl<M> Ui<M> {
                 role,
                 action,
             } => {
+                if view.children.is_empty()
+                    && self
+                        .hit_clip
+                        .is_some_and(|clip| intersect(rect, clip).is_none())
+                {
+                    return;
+                }
                 let disabled = view.disabled || action.is_none();
                 let visual = self.visual(id, disabled);
                 let mut scratch = Vec::new();
@@ -1261,6 +1292,16 @@ impl<M> Ui<M> {
                 paint::stroke(target, rect, 6.0, palette.line, 1.0, 1.0);
             }
             NodeKind::Custom { render, action } => {
+                let mut rect = rect;
+                if let (Some(drag), Some(key)) = (&self.reorder, &view.key) {
+                    if let Some((position, lifted)) = drag.position(key) {
+                        if lifted {
+                            context.lifted = Some((render.clone(), position, drag.radius));
+                            return;
+                        }
+                        rect = position;
+                    }
+                }
                 let disabled = view.disabled || action.is_none();
                 let visual = self.visual(id, disabled);
                 let mut scratch = Vec::new();
@@ -1347,13 +1388,37 @@ impl<M: Clone> Ui<M> {
         });
     }
 
-    pub fn pointer_up(&mut self, x: f32, y: f32) {
-        self.pointer = (x, y);
-        let pressed = self.pressed.take();
+    /// End capture without activating a control when a page is hidden or covered.
+    pub fn cancel_pointer(&mut self) {
+        self.pointer_leave();
+        if self.release_press().is_some() {
+            if let Some(drag) = &mut self.reorder {
+                drag.release(None);
+            }
+        }
+    }
+
+    fn release_press(&mut self) -> Option<NodeId> {
         self.dragging = None;
         self.drag_value = None;
-        if let Some(id) = pressed {
-            self.set_channel(id, CH_PRESS, 0.0, PRESS);
+        let id = self.pressed.take()?;
+        self.set_channel(id, CH_PRESS, 0.0, PRESS);
+        Some(id)
+    }
+
+    pub fn pointer_up(&mut self, x: f32, y: f32) {
+        self.pointer = (x, y);
+        if let Some(id) = self.release_press() {
+            if let Some(drag) = &mut self.reorder {
+                drag.update(x, y, self.hit_clip);
+                if drag.dragging() {
+                    if let Some(event) = drag.release(Some(id)) {
+                        self.events.push(event);
+                    }
+                    return;
+                }
+                self.reorder = None;
+            }
             if let Some(hit) = self.hit_at_point(x, y) {
                 if hit.id == id && matches!(hit.kind, HitKind::Button | HitKind::Toggle) {
                     self.activate(id);
@@ -1372,49 +1437,26 @@ impl<M: Clone> Ui<M> {
     }
 
     fn set_text_value(&mut self, id: NodeId, value: String, caret: usize) {
-        if let Some(ControlEntry {
-            kind: ControlKind::TextInput { value: stored, .. },
-            ..
-        }) = self.controls.get_mut(&id)
-        {
-            *stored = value.clone();
-        }
         self.text_cursors.insert(id, TextCursor { caret });
         self.emit_text_change(id, value);
     }
 
     fn emit_text_change(&mut self, id: NodeId, value: String) {
-        let Some(ControlEntry {
-            kind: ControlKind::TextInput { on_change, .. },
-            key,
-            ..
-        }) = self.controls.get(&id)
-        else {
-            return;
-        };
-        let callback = Rc::clone(on_change);
-        let key = key.clone();
-        let message = callback(value);
-        self.events.push(UiEvent { id, key, message });
-    }
-
-    fn emit_area_change(&mut self, id: NodeId, value: String) {
         let Some(entry) = self.controls.get_mut(&id) else {
             return;
         };
-        let ControlKind::TextArea {
-            value: stored,
-            on_change,
-        } = &mut entry.kind
-        else {
-            return;
+        let (stored, on_change) = match &mut entry.kind {
+            ControlKind::TextInput {
+                value, on_change, ..
+            }
+            | ControlKind::TextArea { value, on_change } => (value, on_change),
+            _ => return,
         };
         *stored = value.clone();
-        let message = on_change(value);
         self.events.push(UiEvent {
             id,
             key: entry.key.clone(),
-            message,
+            message: on_change(value),
         });
     }
 
@@ -1464,7 +1506,7 @@ impl<M: Clone> Ui<M> {
                     let before = value.clone();
                     edit.insert(&mut value, ch);
                     if value != before {
-                        self.emit_area_change(id, value);
+                        self.emit_text_change(id, value);
                     }
                 }
                 return true;
@@ -1495,7 +1537,7 @@ impl<M: Clone> Ui<M> {
             let before = value.clone();
             let handled = edit.key(&mut value, vk, _shift, ctrl);
             if handled && value != before {
-                self.emit_area_change(id, value);
+                self.emit_text_change(id, value);
             }
             return handled;
         }
@@ -1726,15 +1768,7 @@ impl<M: Clone> Ui<M> {
                         return false;
                     }
                     let caret = value.chars().count();
-                    if let Some(ControlEntry {
-                        kind: ControlKind::TextInput { value: stored, .. },
-                        ..
-                    }) = self.controls.get_mut(&id)
-                    {
-                        *stored = value.clone();
-                    }
-                    self.text_cursors.insert(id, TextCursor { caret });
-                    self.emit_text_change(id, value);
+                    self.set_text_value(id, value, caret);
                     true
                 }
                 Some(ControlEntry {
@@ -1745,7 +1779,7 @@ impl<M: Clone> Ui<M> {
                     if let Some(edit) = self.text_edits.get_mut(&id) {
                         edit.reset(&value);
                     }
-                    self.emit_area_change(id, value);
+                    self.emit_text_change(id, value);
                     true
                 }
                 _ => false,
@@ -1782,6 +1816,7 @@ mod tests {
     #[derive(Clone, Debug, PartialEq)]
     enum Msg {
         Save,
+        Move(String, String),
         Toggle,
         Size(f32),
         Text(String),
@@ -1811,6 +1846,133 @@ mod tests {
                     ),
             )
             .child(View::caption("状态").key("status"))
+    }
+
+    fn cards([a, b, c]: [&str; 3]) -> View<Msg> {
+        let card = |key: &str| {
+            View::custom(100.0, 40.0, |_, _, _| {})
+                .key(format!("card-{key}"))
+                .on_click(Msg::Save)
+        };
+        View::column()
+            .gap(10.0)
+            .child(
+                View::row()
+                    .height(40.0)
+                    .gap(10.0)
+                    .child(card(a))
+                    .child(card(b)),
+            )
+            .child(View::row().height(40.0).child(card(c)))
+    }
+
+    #[test]
+    fn reorder_tracks_grab_point_slides_across_rows_and_lands_by_key() -> Result<(), &'static str> {
+        let mut ui = Ui::new();
+        let view = cards(["a", "b", "c"]);
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        ui.pointer_down(12.0, 10.0);
+        ui.begin_reorder("card-", 8.0, Msg::Move);
+        ui.pointer_move(32.0, 70.0);
+        ui.tick(Instant::now() + Duration::from_millis(80), 0.08);
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        let drag = ui.reorder.as_ref().ok_or("missing drag")?;
+        assert_eq!(
+            drag.position("card-a"),
+            Some((Rect::new(20.0, 60.0, 100.0, 40.0), true))
+        );
+        let (b, _) = drag.position("card-b").ok_or("missing b")?;
+        let (c, _) = drag.position("card-c").ok_or("missing c")?;
+        assert!(b.x > 0.0 && b.x < 110.0);
+        assert!(c.x > 0.0 && c.x < 110.0 && c.y > 0.0 && c.y < 50.0);
+        assert!(ui.take_events().is_empty());
+        ui.pointer_up(32.0, 70.0);
+        let events = ui.take_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].message, Msg::Move("a".into(), "c".into()));
+        let committed = cards(["b", "c", "a"]);
+        ui.prepare_scrolled(&committed, VIEWPORT, &Meter);
+        ui.tick(Instant::now() + Duration::from_millis(80), 0.08);
+        let (a, _) = ui
+            .reorder
+            .as_ref()
+            .and_then(|d| d.position("card-a"))
+            .ok_or("missing landing")?;
+        assert!(a.x > 0.0 && a.x < 20.0 && a.y > 50.0 && a.y < 60.0);
+        ui.tick(Instant::now() + Duration::from_secs(1), 0.05);
+        ui.prepare_scrolled(&committed, VIEWPORT, &Meter);
+        assert!(ui.reorder.is_none());
+        assert!(!ui.wants_frames());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_from_the_handle_keeps_the_card_visible_and_restores_order(
+    ) -> Result<(), &'static str> {
+        let mut ui = Ui::new();
+        let view = cards(["a", "b", "c"]);
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        ui.pointer_down(95.0, 60.0);
+        ui.begin_reorder("card-", 8.0, Msg::Move);
+        ui.pointer_move(30.0, 20.0);
+        let drag = ui.reorder.as_ref().ok_or("missing drag")?;
+        assert_eq!(
+            drag.position("card-c"),
+            Some((Rect::new(0.0, 10.0, 100.0, 40.0), true))
+        );
+        ui.cancel_pointer();
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        ui.tick(Instant::now() + Duration::from_secs(1), 0.05);
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        assert!(ui.reorder.is_none());
+        assert!(ui.take_events().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn returning_drag_does_not_click_but_small_pointer_jitter_does() {
+        let mut ui = Ui::new();
+        let view = cards(["a", "b", "c"]);
+        ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+        ui.pointer_down(12.0, 10.0);
+        ui.begin_reorder("card-", 8.0, Msg::Move);
+        ui.pointer_move(130.0, 10.0);
+        ui.pointer_move(12.0, 10.0);
+        ui.pointer_up(12.0, 10.0);
+        assert!(ui.take_events().is_empty());
+        ui.pointer_down(12.0, 10.0);
+        ui.begin_reorder("card-", 8.0, Msg::Move);
+        ui.pointer_up(13.0, 11.0);
+        assert_eq!(ui.take_events()[0].message, Msg::Save);
+    }
+
+    #[test]
+    fn cancelled_press_cannot_activate_on_return() {
+        let mut ui = ui_with(&sample());
+        let rect = hit(&ui, "save");
+        let other = hit(&ui, "toggle");
+        ui.pointer_down(rect.x + 2.0, rect.y + 2.0);
+        assert_eq!(ui.drag_keys(rect.x + 2.0, rect.y + 2.0), None);
+        assert_eq!(
+            ui.drag_keys(other.x + 2.0, other.y + 2.0),
+            Some(("save", "toggle"))
+        );
+        ui.cancel_pointer();
+        assert_eq!(ui.drag_keys(other.x + 2.0, other.y + 2.0), None);
+        ui.pointer_up(rect.x + 2.0, rect.y + 2.0);
+        assert!(ui.take_events().is_empty());
+    }
+
+    #[test]
+    fn replaced_controls_do_not_accumulate_tracks() {
+        let mut ui = Ui::new();
+        for i in 0..512 {
+            let view = View::toggle(true, Msg::Toggle).key(format!("item-{i}"));
+            ui.prepare_scrolled(&view, VIEWPORT, &Meter);
+            assert_eq!(ui.anim.track_count(), 4);
+        }
+        ui.prepare_scrolled(&View::column(), VIEWPORT, &Meter);
+        assert_eq!(ui.anim.track_count(), 0);
     }
 
     fn ui_with(view: &View<Msg>) -> Ui<Msg> {

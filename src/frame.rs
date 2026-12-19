@@ -82,6 +82,7 @@ struct App {
     render_dpi: u32,
     last_tick: Instant,
     tracking: bool,
+    pointer_dirty: bool,
     dark_frame: bool,
     design: (f32, f32),
     uia: Option<crate::ui::uia::AccessibilityBridge>,
@@ -237,19 +238,6 @@ impl FramePacer {
             self.armed.set(true);
         }
     }
-
-    fn disarm(&self) {
-        if !self.armed.get() {
-            return;
-        }
-        self.armed.set(false);
-        // SAFETY: a null due time cancels the pending beat. Leaving it signaled would spin the pump.
-        let cancelled =
-            unsafe { SetWaitableTimer(self.timer, std::ptr::null(), 0, None, None, false) };
-        if cancelled.is_err() {
-            self.arm(600_000_000);
-        }
-    }
 }
 
 pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
@@ -280,6 +268,7 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
             render_dpi,
             last_tick: Instant::now(),
             tracking: false,
+            pointer_dirty: false,
             dark_frame: false,
             design,
             uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
@@ -573,14 +562,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_DESTROY {
         // SAFETY: the idle timer belongs to this window.
         let _stopped = unsafe { KillTimer(hwnd, IDLE_TIMER) };
-        APP.with(|slot| {
-            if let Some(app) = slot.borrow_mut().as_mut() {
-                // AccessKit disconnects its provider as part of Adapter teardown.
-                drop(app.uia.take());
-                app.target = None;
-                paint::drop_brushes();
-            }
-        });
+        // Disconnect UIA outside the RefCell borrow and release Direct2D on
+        // the window thread, before Windows starts process teardown.
+        if let Some(mut app) = APP.with(|slot| slot.borrow_mut().take()) {
+            drop(app.uia.take());
+            paint::drop_brushes();
+            app.target = None;
+        }
         BEAT.with(|slot| slot.set(0));
         PACER.with(|slot| *slot.borrow_mut() = None);
         // SAFETY: this window is closing.
@@ -833,6 +821,18 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             .unwrap_or(96)
     });
     let (x, y) = pointer(lparam, dpi);
+    // SetFocus can synchronously dispatch WM_SETFOCUS, which borrows APP for UIA.
+    // Complete the native focus/capture changes before borrowing the scene.
+    if msg == WM_LBUTTONDOWN {
+        // SAFETY: hwnd is this thread's live window.
+        unsafe {
+            let _focused = SetFocus(hwnd);
+            SetCapture(hwnd);
+        }
+    } else if msg == WM_LBUTTONUP {
+        // SAFETY: balance the capture taken on button down.
+        let _released = unsafe { ReleaseCapture() };
+    }
     let dirty = APP.with(|slot| {
         let mut guard = slot.borrow_mut();
         let Some(app) = guard.as_mut() else {
@@ -841,7 +841,7 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         let Some(scene) = app.scene.as_mut() else {
             return false;
         };
-        match msg {
+        let changed = match msg {
             WM_MOUSEMOVE => {
                 if !app.tracking {
                     let mut event = TRACKMOUSEEVENT {
@@ -861,18 +861,8 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 scene.pointer_leave();
                 true
             }
-            WM_LBUTTONDOWN => {
-                // SAFETY: hwnd is the studio window. Focusing it lets Esc reach us.
-                let _focused = unsafe { SetFocus(hwnd) };
-                // SAFETY: capture stays until button up.
-                unsafe { SetCapture(hwnd) };
-                scene.pointer_down(x, y)
-            }
-            WM_LBUTTONUP => {
-                // SAFETY: capture was taken on button down.
-                let _released = unsafe { ReleaseCapture() };
-                scene.pointer_up(x, y)
-            }
+            WM_LBUTTONDOWN => scene.pointer_down(x, y),
+            WM_LBUTTONUP => scene.pointer_up(x, y),
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
                 scene.wheel(delta);
@@ -899,19 +889,20 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 }
             }
             _ => false,
+        };
+        let repaint = changed || scene.wants_frames();
+        // A high-polling mouse can deliver many positions between two beats.
+        // Keep the latest input, but present the animation only once per beat.
+        if repaint
+            && matches!(msg, WM_MOUSEMOVE | WM_MOUSELEAVE)
+            && PACER.with(|slot| slot.borrow().as_ref().is_some_and(|p| p.armed.get()))
+        {
+            app.pointer_dirty = true;
+            return false;
         }
+        repaint
     });
-    if sync_preferred_dpi(hwnd) {
-        return;
-    }
-    if dirty
-        || APP.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .and_then(|app| app.scene.as_ref())
-                .is_some_and(|scene| scene.wants_frames())
-        })
-    {
+    if !sync_preferred_dpi(hwnd) && dirty {
         invalidate(hwnd);
     }
 }
@@ -974,16 +965,13 @@ fn tick(hwnd: HWND) {
             elapsed.max(0.001)
         };
         app.last_tick = now;
-        app.scene.as_mut().is_some_and(|scene| scene.frame(dt))
+        let pointer_dirty = std::mem::take(&mut app.pointer_dirty);
+        app.scene.as_mut().is_some_and(|scene| scene.frame(dt)) || pointer_dirty
     });
+    // The timer is one-shot. A worker wake can race a pending beat; leave its
+    // deadline intact. Once idle, the pump consumes that beat without rearming.
     if still {
         invalidate(hwnd);
-    } else {
-        PACER.with(|slot| {
-            if let Some(pacer) = slot.borrow().as_ref() {
-                pacer.disarm();
-            }
-        });
     }
 }
 
@@ -1172,7 +1160,23 @@ fn apply_frame(hwnd: HWND, dark: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_micros;
+    use super::{frame_micros, tick, FramePacer, HWND, PACER, WAIT_OBJECT_0};
+
+    #[test]
+    fn idle_worker_wake_preserves_the_pending_frame() -> windows::core::Result<()> {
+        let pacer = FramePacer::open()?;
+        pacer.arm(7_000);
+        PACER.with(|slot| *slot.borrow_mut() = Some(pacer));
+        tick(HWND::default());
+        if let Some(pacer) = PACER.with(|slot| slot.borrow_mut().take()) {
+            // SAFETY: the local pacer owns this timer for the entire wait.
+            let status = unsafe {
+                windows::Win32::System::Threading::WaitForSingleObject(pacer.timer, 1000)
+            };
+            assert_eq!(status, WAIT_OBJECT_0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn frame_period_tracks_refresh_without_high_refresh_divisor_cliffs() {

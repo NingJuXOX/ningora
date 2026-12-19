@@ -1534,7 +1534,7 @@ impl Gallery {
         let client = Rect::new(0.0, 0.0, width, height);
         let dialog_reveal = self.anim.get(TrackId::new(DIALOG_TRACK, CH_REVEAL));
         if dialog_reveal > 0.01 {
-            let plate = Rect::new((width - 420.0) * 0.5, (height - 220.0) * 0.5, 420.0, 220.0);
+            let plate = widgets::dialog_layout(client, dialog_reveal, false).card;
             paint.hits.push(Hot {
                 id: DIALOG_PLATE,
                 rect: plate,

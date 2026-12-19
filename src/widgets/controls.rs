@@ -122,6 +122,25 @@ pub fn button(
     paint.hit(id, rect, visual, HotKind::Click);
 }
 
+/// A reorder affordance inside a draggable row. The row owns the hit target.
+pub fn drag_handle(paint: &mut Paint<'_>, rect: Rect, visual: Visual) {
+    let (x, y) = rect.center();
+    let ink = mix(
+        paint.palette.muted,
+        paint.palette.accent,
+        visual.hover.max(visual.press),
+    );
+    for dy in [-4.0, 0.0, 4.0] {
+        paint::fill(
+            paint.target,
+            Rect::new(x - 7.0, y + dy - 0.9, 14.0, 1.8),
+            0.9,
+            ink,
+            1.0,
+        );
+    }
+}
+
 fn fluent_mark(glyph: Glyph) -> Option<&'static str> {
     match glyph {
         Glyph::Add => Some("\u{E710}"),

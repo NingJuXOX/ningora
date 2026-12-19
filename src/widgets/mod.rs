@@ -68,6 +68,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dialog_actions_follow_the_reveal_and_extra_button() {
+        let client = Rect::new(20.0, 40.0, 800.0, 600.0);
+        let pair = dialog_layout(client, 1.0, false);
+        let triple = dialog_layout(client, 0.5, true);
+        assert!(pair.extra.is_none());
+        assert_eq!(pair.card.x, 210.0);
+        assert_eq!(triple.card.y, pair.card.y + 5.0);
+        assert_eq!(triple.cancel.y, pair.cancel.y + 5.0);
+        assert_eq!(triple.confirm.x, pair.confirm.x);
+        assert!(triple.extra.is_some_and(|middle| middle.x == pair.cancel.x
+            && triple.cancel.right() < middle.x
+            && middle.right() < triple.confirm.x));
+    }
+
+    #[test]
     fn marker_stays_within_character_sides() {
         let tall = Rect::new(0.0, 0.0, 80.0, 400.0);
         let (top, bottom) = nav_marker_span(tall, 3, 1);

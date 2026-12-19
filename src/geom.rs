@@ -30,6 +30,21 @@ impl Rect {
         }
     }
 
+    /// Fit an image without stretching or cropping. Keep the box for invalid sizes.
+    pub fn fit(self, width: u32, height: u32) -> Self {
+        if width == 0 || height == 0 || self.w < 1.0 || self.h < 1.0 {
+            return self;
+        }
+        let scale = (self.w / width as f32).min(self.h / height as f32);
+        let (w, h) = (width as f32 * scale, height as f32 * scale);
+        Self::new(
+            self.x + (self.w - w) * 0.5,
+            self.y + (self.h - h) * 0.5,
+            w,
+            h,
+        )
+    }
+
     pub fn center(self) -> (f32, f32) {
         (self.x + self.w * 0.5, self.y + self.h * 0.5)
     }
@@ -120,6 +135,22 @@ pub fn to_dip(px: i32, dpi: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_rect_letterboxes_without_stretching() {
+        let dest = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // Wider than the box: full width, centred vertically.
+        let wide = dest.fit(200, 100);
+        assert_eq!((wide.x, wide.w), (0.0, 100.0));
+        assert!((wide.y - 25.0).abs() < 0.01 && (wide.h - 50.0).abs() < 0.01);
+        // Taller than the box: full height, centred horizontally.
+        let tall = dest.fit(100, 200);
+        assert_eq!((tall.y, tall.h), (0.0, 100.0));
+        assert!((tall.x - 25.0).abs() < 0.01 && (tall.w - 50.0).abs() < 0.01);
+        // Degenerate sizes and boxes must pass through untouched.
+        let zero = dest.fit(0, 0);
+        assert_eq!((zero.x, zero.y, zero.w, zero.h), (0.0, 0.0, 100.0, 100.0));
+    }
 
     #[test]
     fn mix_endpoints_and_midpoint() {

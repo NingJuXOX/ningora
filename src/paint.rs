@@ -165,18 +165,27 @@ pub fn image(
             bitmap
         }
     };
+    draw_bitmap(target, &bitmap, dest, opacity);
+    true
+}
+
+pub(crate) fn draw_bitmap(
+    target: &ID2D1HwndRenderTarget,
+    bitmap: &ID2D1Bitmap,
+    dest: Rect,
+    opacity: f32,
+) {
     let dest = rect_f(dest);
     // SAFETY: the bitmap was created on this render target and outlives the call.
     unsafe {
         target.DrawBitmap(
-            &bitmap,
+            bitmap,
             Some(&dest),
             opacity,
             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
             None,
         );
     }
-    true
 }
 
 fn find_image(images: &[CachedImage], key: u64) -> Option<ID2D1Bitmap> {
@@ -194,22 +203,7 @@ fn create_image(
     height: u32,
 ) -> Option<ID2D1Bitmap> {
     let pixels = premultiply(rgba, width, height);
-    if pixels.is_empty() {
-        return None;
-    }
-    let props = D2D1_BITMAP_PROPERTIES {
-        pixelFormat: D2D1_PIXEL_FORMAT {
-            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-        },
-        dpiX: 96.0,
-        dpiY: 96.0,
-    };
-    let size = D2D_SIZE_U { width, height };
-    // SAFETY: pixels outlive the call. Pitch is four bytes per pixel.
-    let created =
-        unsafe { target.CreateBitmap(size, Some(pixels.as_ptr().cast()), width * 4, &props) };
-    let bitmap = created.ok()?;
+    let bitmap = bitmap_from_bgra(target, &pixels, width, height, 96.0)?;
     IMAGES.with(|slot| {
         let mut images = slot.borrow_mut();
         let drop_count = evict_before_insert(images.len(), IMAGE_CACHE);
@@ -234,18 +228,46 @@ pub fn image_size(key: u64) -> Option<(u32, u32)> {
     })
 }
 
-fn premultiply(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let count = (width as usize).saturating_mul(height as usize);
-    if width == 0 || height == 0 || rgba.len() < count * 4 {
-        return Vec::new();
+/// Create a target-local bitmap from tightly packed, premultiplied pixels.
+pub(crate) fn bitmap_from_bgra(
+    target: &ID2D1HwndRenderTarget,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    dpi: f32,
+) -> Option<ID2D1Bitmap> {
+    let pitch = width.checked_mul(4)?;
+    if pixels.is_empty() || pixels.len() != (pitch as usize).checked_mul(height as usize)? {
+        return None;
     }
-    let mut out = Vec::with_capacity(count * 4);
-    for pixel in rgba[..count * 4].chunks_exact(4) {
-        let weight = u32::from(pixel[3]);
-        out.push(((u32::from(pixel[2]) * weight) / 255) as u8);
-        out.push(((u32::from(pixel[1]) * weight) / 255) as u8);
-        out.push(((u32::from(pixel[0]) * weight) / 255) as u8);
-        out.push(pixel[3]);
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: dpi,
+        dpiY: dpi,
+    };
+    let size = D2D_SIZE_U { width, height };
+    // SAFETY: the checked pitch and byte count exactly cover this bitmap.
+    unsafe { target.CreateBitmap(size, Some(pixels.as_ptr().cast()), pitch, &props) }.ok()
+}
+
+pub(crate) fn bgra([r, g, b]: [u8; 3], alpha: u8) -> [u8; 4] {
+    let scale = |x: u8| (u16::from(x) * u16::from(alpha) / 255) as u8;
+    [scale(b), scale(g), scale(r), alpha]
+}
+
+fn premultiply(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let bytes = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let Some(input) = rgba.get(..bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(bytes);
+    for p in input.chunks_exact(4) {
+        out.extend_from_slice(&bgra([p[0], p[1], p[2]], p[3]));
     }
     out
 }
@@ -772,6 +794,42 @@ pub fn draw_area(
             &paint,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
         );
+    }
+}
+
+/// DirectWrite splits a selection at wrapped lines and bidi boundaries.
+/// Resolve the whole range once, avoiding two layout lookups per character.
+pub(crate) fn area_selection(
+    target: &ID2D1HwndRenderTarget,
+    value: &str,
+    inner: Rect,
+    scroll: f32,
+    selection: std::ops::Range<usize>,
+    color: [u8; 3],
+) {
+    let Some(layout) = area_layout(value, inner.w) else {
+        return;
+    };
+    let start = utf16_index(value, selection.start);
+    let len = utf16_index(value, selection.end).saturating_sub(start);
+    let y = inner.y - scroll;
+    let mut count = 0;
+    // SAFETY: a zero-capacity query reports the number of required metrics.
+    let _query = unsafe { layout.HitTestTextRange(start, len, inner.x, y, None, &mut count) };
+    if count == 0 {
+        return;
+    }
+    let mut spans = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+    // SAFETY: spans is sized from the same immutable layout and text range.
+    if unsafe { layout.HitTestTextRange(start, len, inner.x, y, Some(&mut spans), &mut count) }
+        .is_ok()
+    {
+        for span in spans.iter().take(count as usize) {
+            let rect = Rect::new(span.left, span.top, span.width.max(2.0), span.height);
+            if !rect.misses_y(inner.y, inner.bottom()) {
+                fill(target, rect, 2.0, color, 0.3);
+            }
+        }
     }
 }
 

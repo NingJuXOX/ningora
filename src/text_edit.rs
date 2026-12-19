@@ -8,7 +8,7 @@
 
 use crate::clipboard;
 use crate::geom::{mix, Rect};
-use crate::interact::{Hot, HotKind, Visual};
+use crate::interact::{HotKind, Visual};
 use crate::paint;
 use crate::theme::CONTROL_RADIUS;
 use crate::widgets::{self, Paint};
@@ -40,7 +40,16 @@ impl TextEdit {
         }
     }
 
-    /// Put the caret after the last character and scroll back to the top.
+    pub(crate) fn at(caret: usize, scroll: f32) -> Self {
+        Self {
+            caret,
+            anchor: caret,
+            scroll,
+            ..Self::new()
+        }
+    }
+
+    /// Put the caret at the end of the text and clear the selection.
     pub fn reset(&mut self, text: &str) {
         let len = text.chars().count();
         self.caret = len;
@@ -356,37 +365,14 @@ pub fn text_area(
     edit.sync(value.chars().count());
     paint::clip_push(paint.target, inner);
     if let Some((a, b)) = edit.selection {
-        if b > a {
-            let end = b.min(a.saturating_add(4000));
-            let mut groups: Vec<(f32, f32, f32)> = Vec::new();
-            for index in a..end {
-                let (x, y) = paint::area_caret(value, inner.w, index);
-                let (next, _) = paint::area_caret(value, inner.w, index + 1);
-                let width = (next - x).max(6.0);
-                if let Some(last) = groups.last_mut() {
-                    if (last.0 - y).abs() < 1.0 {
-                        last.1 = last.1.min(x);
-                        last.2 = last.2.max(x + width);
-                        continue;
-                    }
-                }
-                groups.push((y, x, x + width));
-            }
-            for (y, min_x, max_x) in groups {
-                paint::fill(
-                    paint.target,
-                    Rect::new(
-                        inner.x + min_x,
-                        inner.y + y - edit.scroll,
-                        max_x - min_x,
-                        18.0,
-                    ),
-                    2.0,
-                    paint.palette.accent,
-                    0.3,
-                );
-            }
-        }
+        paint::area_selection(
+            paint.target,
+            value,
+            inner,
+            edit.scroll,
+            a..b,
+            paint.palette.accent,
+        );
     }
     if !placeholder.is_empty() && value.is_empty() && !focused {
         paint::text(
@@ -421,10 +407,10 @@ pub fn text_area(
         }
     }
     paint::clip_pop(paint.target);
-    if content > inner.h + 1.0 {
+    if content > inner.h + 1.0 && rect.h > 12.0 {
         let track = Rect::new(rect.right() - 8.0, rect.y + 6.0, 4.0, rect.h - 12.0);
         paint::fill(paint.target, track, 2.0, paint.palette.line, 0.7);
-        let thumb_h = (track.h * inner.h / content).clamp(18.0, track.h);
+        let thumb_h = (track.h * inner.h / content).clamp(18.0_f32.min(track.h), track.h);
         let span = (content - inner.h).max(1.0);
         let thumb_y = track.y + (track.h - thumb_h) * (edit.scroll / span).clamp(0.0, 1.0);
         paint::fill(
@@ -442,14 +428,7 @@ pub fn text_area(
         paint.palette.accent,
         visual.focus,
     );
-    if let Some(id) = id {
-        paint.hits.push(Hot {
-            id,
-            rect,
-            disabled: visual.disabled,
-            kind: HotKind::Click,
-        });
-    }
+    paint.hit(id, rect, visual, HotKind::Click);
     content
 }
 
