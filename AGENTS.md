@@ -5,8 +5,8 @@
 ## 先分清两套“宿主”
 
 - **产品窗口** → `src/frame.rs`：`Scene` trait 与 `run_scene`，BatteryTray 面板走这里。
-- **展示页** → `src/bin/ningora-gallery/{main,gallery,host}.rs`：**bin 自己的模块，不编入 `ningora` 库**。`main.rs` 是 bin crate 根（`mod gallery; mod host;`），通过库名 `ningora::...` 使用组件和绘制原语；`host::run` 启动展示页并支持 `--bench`。库根不再导出 `run`/`show_error`，产品入口只有 `ningora::frame::{run_scene, Scene}`。
-- 两套宿主目前各自实现 DPI/建窗/消息循环/帧节拍；改窗口生命周期、DPI 或输入泵时同时检查库里的 `src/frame.rs` 与展示页 bin 的 `host.rs`。
+- **展示页** → `src/bin/ningora-gallery/{main,gallery}.rs`：**bin 自己的模块，不编入 `ningora` 库**。`main.rs` 是 bin crate 根（`mod gallery;`），通过库名 `ningora::...` 使用组件和绘制原语；`Gallery` 实现 `ningora::frame::Scene`，统一由 `frame::run_scene` 启动。库根不导出 `run`/`show_error`。
+- 产品面板与展示页共用唯一宿主 `src/frame.rs` 的 DPI/建窗/消息循环/帧节拍；改窗口生命周期、DPI 或输入泵只需改这一处。展示页的 DPI 预览通过 `Scene::preferred_dpi` 请求；旧 `host.rs` 与 `--bench` 已删除，后续性能探针应使用 `BatteryTray --anim-probe` 或新的无窗口计时。
 
 ## 按改动类型定位
 
@@ -20,7 +20,7 @@
 | 多行输入框编辑行为 | `src/text_edit.rs`、`src/clipboard.rs`、`src/paint.rs` | `TextEdit` 光标/选区/滚动与键盘、鼠标拖选、粘贴等状态机；对应绘制见该文件与 `paint::draw_area`/`area_*`；剪贴板 `CF_UNICODETEXT` 封装在 `clipboard.rs`。BatteryTray 设置页的文本/协议输入通过 `ningora::text_edit::TextEdit` 接线。 |
 | 内置设备剪影/字形 | `src/glyph.rs`、`src/tray_icon.rs` | `glyph.rs`：`Coverage`、`draw_shape`、`device_glyph_rgba`、`glyph_alpha`，托盘图标（BatteryTray `icon.rs`）与面板卡片共用同一套轮廓。`tray_icon.rs`：`draw`/`drop_bitmaps`，只是给 `widgets::device_icon` 缓存的 D2D alpha 位图，**不是** Windows 通知区图标实现。 |
 | 展示页内容/状态/自测页 | `src/bin/ningora-gallery/gallery.rs` | `Gallery`：主题/主题色切换、DPI 芯片、组件五态样本、键盘/鼠标演示等；bin 内部模块，不编入库。 |
-| 展示页宿主、DPI 选择、bench | `src/bin/ningora-gallery/host.rs`、`src/bin/ningora-gallery/main.rs` | `host::run()` 建 `NingoraGallery` 窗口、跑消息循环/帧节拍、支持 `--bench` 并输出统计；`main.rs` 是 bin crate 根，调用 `host::run()`。**不是产品宿主，也不在库 API 中**。 |
+| 展示页启动、DPI 选择 | `src/bin/ningora-gallery/main.rs`、`src/bin/ningora-gallery/gallery.rs` | `main` 构造 `Gallery` 并调用 `ningora::frame::run_scene`；`impl Scene for Gallery` 把展示状态接到共享宿主，`Scene::preferred_dpi` 驱动 DPI 芯片预览。 |
 | 产品窗口：场景协议、消息循环、DPI/输入、帧节拍 | `src/frame.rs` | `Scene`（`title`、`class_name`、`design_size`/`min_size`、`attach`、`set_dpi`/`set_system_light`、`frame`/`wants_frames`、`pointer_*`/`wheel`/`key`/`insert_char`、`paint`、`idle`、`on_presented`、`needs_flush`/`flush`）与 `run_scene`；窗口创建、消息泵、`FramePacer`、D2D 目标创建/重建、DPI 与标题栏深色处理都在该文件。 |
 | 几何、颜色插值、弹出层定位 | `src/geom.rs` | `Rect`、`smoothstep`、`mix`、`luma`/`ink_on`、`place_popup`、DIP/像素换算 `physical`/`to_dip`。 |
 | 帧卡顿诊断 | `src/hitch.rs` | 呈现帧停顿检测器（`Presented`、`report`、`failed`、`segment_name` 等），由 BatteryTray 的 `--anim-probe` 探针通过 `ningora::hitch` 使用；不打开窗口、不承载控件逻辑。 |

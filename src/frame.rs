@@ -1,9 +1,8 @@
-//! Product window runner. The gallery keeps its own host so --bench stays put.
-//! This loop is the same clock: wait on the frame timer, then paint in DIP.
+//! Shared product and gallery window runner. Wait on the frame timer, then paint in DIP.
 
 use crate::geom::{physical, to_dip};
 use crate::paint::{self, Fonts};
-use crate::theme::system_light;
+use crate::theme::{system_contrast, system_light, Palette};
 use std::cell::RefCell;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -45,21 +44,24 @@ use windows::Win32::UI::Input::Ime::{
     CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, KillTimer, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
-    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    GetSystemMetrics, IsWindow, KillTimer, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO,
     MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW,
 };
 
 const IDLE_TIMER: usize = 1;
+const WM_WAKE: u32 = 0x8001;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CHAR: u32 = 0x0102;
 const WM_IME_CHAR: u32 = 0x0286;
@@ -82,9 +84,31 @@ struct App {
     tracking: bool,
     dark_frame: bool,
     design: (f32, f32),
+    uia: Option<crate::ui::uia::AccessibilityBridge>,
 }
 
-/// A page the product window can drive. Gallery does not use this; it keeps host.rs.
+/// Requests one frame on a product window from any thread.
+///
+/// Background workers call this after committing a result. It posts a private
+/// message rather than asking the scene to stay busy while the job runs; a
+/// failed post (for example after the window is gone) is simply `false`.
+pub fn wake(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: the handle is only queried; an invalid handle simply reports false.
+    if !unsafe { IsWindow(hwnd) }.as_bool() {
+        return false;
+    }
+    // SAFETY: the handle was checked as a window and the message carries no
+    // pointers. Posting to a window on another thread is the intended use.
+    unsafe { PostMessageW(hwnd, WM_WAKE, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
+/// A page driven by the shared Ningora window host.
+/// Both product panels and `ningora-gallery` implement this trait; window
+/// lifecycle, DPI, input dispatch and frame pacing live here only.
 pub trait Scene {
     fn title(&self) -> &str;
     fn class_name(&self) -> &str;
@@ -93,9 +117,32 @@ pub trait Scene {
     fn min_size(&self) -> (f32, f32) {
         (720.0, 480.0)
     }
+    /// Optional preview DPI owned by the scene (used by the gallery's DPI chips).
+    /// `None` follows the monitor. The host reconciles this after input and
+    /// system DPI changes without asking the scene to redraw continuously.
+    fn preferred_dpi(&self) -> Option<u32> {
+        None
+    }
     fn attach(&mut self, hwnd: isize);
     fn set_dpi(&mut self, dpi: u32);
     fn set_system_light(&mut self, light: bool);
+    /// Windows High Contrast became active/inactive or its system colours changed.
+    /// Scenes that own a Theme can select the supplied palette until the next refresh.
+    fn set_system_contrast(&mut self, _contrast: Option<Palette>) {}
+    /// The declarative runtime's latest semantic nodes, in window DIP coordinates.
+    /// The host publishes them to Windows UI Automation after each paint. Scenes
+    /// using the low-level immediate-mode widgets return an empty slice.
+    fn accessibility(&self) -> &[crate::ui::AccessibilityNode] {
+        &[]
+    }
+    /// A UIA request posted to the window thread. Return true when consumed.
+    fn accessibility_action(
+        &mut self,
+        _node: u64,
+        _action: &crate::ui::AccessibilityAction,
+    ) -> bool {
+        false
+    }
     fn hand_cursor(&self) -> bool;
     /// True when the pointer rests on editable text, so the cursor becomes an I-beam.
     fn text_cursor(&self) -> bool {
@@ -116,6 +163,11 @@ pub trait Scene {
     fn pointer_up(&mut self, x: f32, y: f32) -> bool;
     fn wheel(&mut self, delta: i32);
     fn key(&mut self, vk: u16, shift: bool) -> bool;
+    /// Key-down with the modifier state the host actually observed. The default
+    /// keeps older scenes working; declarative scenes forward all three values.
+    fn key_with_modifiers(&mut self, vk: u16, shift: bool, _ctrl: bool) -> bool {
+        self.key(vk, shift)
+    }
     fn insert_char(&mut self, ch: char) -> bool;
     fn paint(&mut self, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32);
     fn idle(&mut self) -> bool {
@@ -205,6 +257,7 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
     let dpi = primary_dpi();
     scene.set_dpi(dpi);
     scene.set_system_light(system_light());
+    scene.set_system_contrast(system_contrast());
     let design = scene.design_size();
     let title = scene.title().to_owned();
     let class_name = scene.class_name().to_owned();
@@ -214,7 +267,7 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
     let pacer = FramePacer::open().map_err(|error| error.to_string())?;
     BEAT.with(|slot| slot.set(pacer.timer.0 as isize));
     WINDOW.with(|slot| slot.set(hwnd.0 as isize));
-    pacer.arm(frame_micros());
+    pacer.arm(frame_micros(display_hz()));
     PACER.with(|slot| *slot.borrow_mut() = Some(pacer));
     let render_dpi = window_dpi(hwnd);
     scene.set_dpi(render_dpi);
@@ -229,6 +282,7 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
             tracking: false,
             dark_frame: false,
             design,
+            uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
         });
     });
     // SAFETY: the window was just created on this thread.
@@ -479,10 +533,10 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn frame_micros() -> i64 {
-    let hz = display_hz().clamp(30, 240);
-    let divisor = (hz / 72).max(1);
-    1_000_000 / i64::from(hz / divisor).max(30)
+fn frame_micros(hz: u32) -> i64 {
+    // Keep the display cadence up to 144 Hz. Dividing by floor(hz / 72)
+    // halved the rate at 144 Hz and throttled fast displays to 80 Hz.
+    1_000_000 / i64::from(hz.clamp(30, 144))
 }
 
 fn display_hz() -> u32 {
@@ -521,6 +575,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let _stopped = unsafe { KillTimer(hwnd, IDLE_TIMER) };
         APP.with(|slot| {
             if let Some(app) = slot.borrow_mut().as_mut() {
+                // AccessKit disconnects its provider as part of Adapter teardown.
+                drop(app.uia.take());
                 app.target = None;
                 paint::drop_brushes();
             }
@@ -530,6 +586,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: this window is closing.
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
+    }
+    if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
+        let focused = msg == WM_SETFOCUS;
+        let events = APP.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .and_then(|app| app.uia.as_mut())
+                .and_then(|uia| uia.update_window_focus_state(focused))
+        });
+        if let Some(events) = events {
+            events.raise();
+        }
+    }
+    if msg == crate::ui::uia::ACTION_MESSAGE {
+        let request = crate::ui::uia::take_action(lparam.0);
+        let handled = request.as_ref().is_some_and(|request| {
+            APP.with(|slot| {
+                let mut cell = slot.borrow_mut();
+                cell.as_mut()
+                    .and_then(|app| app.scene.as_mut())
+                    .is_some_and(|scene| scene.accessibility_action(request.node, &request.action))
+            })
+        });
+        if handled {
+            // SAFETY: redraw only this live window after the scene changed state.
+            invalidate(hwnd);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_GETOBJECT {
+        // Do not convert inside APP.with: AccessKit deliberately defers COM/UIA
+        // activation until after the adapter borrow is released. Converting
+        // under the borrow can synchronously re-enter WM_GETOBJECT and panic.
+        let reply = APP.with(|slot| {
+            let mut state = slot.borrow_mut();
+            let app = state.as_mut()?;
+            app.uia.as_mut()?.get_object(wparam.0, lparam.0)
+        });
+        if let Some(reply) = reply {
+            let result: accesskit_windows::LRESULT = reply.into();
+            return LRESULT(result.0);
+        }
     }
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
@@ -553,6 +651,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     if msg == WM_PAINT {
         paint_window(hwnd);
+        return LRESULT(0);
+    }
+    if msg == WM_WAKE {
+        // A worker committed new state. Step the scene once; this also polls
+        // the completion and decides whether an animation needs more frames.
+        tick(hwnd);
+        invalidate(hwnd);
         return LRESULT(0);
     }
     if msg == WM_TIMER {
@@ -601,10 +706,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     if msg == WM_SETTINGCHANGE {
         let light = system_light();
+        let contrast = system_contrast();
         APP.with(|slot| {
             if let Some(app) = slot.borrow_mut().as_mut() {
                 if let Some(scene) = app.scene.as_mut() {
                     scene.set_system_light(light);
+                    scene.set_system_contrast(contrast);
                 }
             }
         });
@@ -683,7 +790,39 @@ fn on_dpi(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         drop(guard);
         apply_dpi(hwnd, design, dpi, Some(suggested));
     });
+    let _ = sync_preferred_dpi(hwnd);
     invalidate(hwnd);
+}
+
+/// Applies a scene-owned preview DPI without posting WM_DPICHANGED (the
+/// monitor itself did not change). Target scaling follows `render_dpi`, as it
+/// does for a real per-monitor DPI change.
+fn sync_preferred_dpi(hwnd: HWND) -> bool {
+    let found = APP.with(|slot| {
+        let guard = slot.borrow();
+        let app = guard.as_ref()?;
+        Some((
+            app.scene.as_ref()?.preferred_dpi()?.max(96),
+            app.render_dpi,
+            app.design,
+        ))
+    });
+    let Some((desired, current, design)) = found else {
+        return false;
+    };
+    if desired == current {
+        return false;
+    }
+    APP.with(|slot| {
+        if let Some(app) = slot.borrow_mut().as_mut() {
+            app.render_dpi = desired;
+            app.target = None;
+            paint::drop_brushes();
+        }
+    });
+    apply_dpi(hwnd, design, desired, None);
+    invalidate(hwnd);
+    true
 }
 
 fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
@@ -740,8 +879,16 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 true
             }
             WM_KEYDOWN => {
-                let shift = (wparam.0 & 0x10) != 0;
-                scene.key(wparam.0 as u16, shift)
+                // WM_KEYDOWN's wParam is the virtual-key code, not a modifier
+                // bitmask. Query the thread's key state for the physical chord.
+                // SAFETY: GetKeyState reads this UI thread's keyboard state.
+                let (shift, ctrl) = unsafe {
+                    (
+                        (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+                        (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+                    )
+                };
+                scene.key_with_modifiers(wparam.0 as u16, shift, ctrl)
             }
             WM_CHAR | WM_IME_CHAR => {
                 let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
@@ -754,6 +901,9 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             _ => false,
         }
     });
+    if sync_preferred_dpi(hwnd) {
+        return;
+    }
     if dirty
         || APP.with(|slot| {
             slot.borrow()
@@ -819,7 +969,9 @@ fn tick(hwnd: HWND) {
         let dt = if elapsed > 0.05 {
             1.0 / 60.0
         } else {
-            elapsed.clamp(0.008, 0.05)
+            // A 144 Hz tick lasts less than 8 ms. Use actual elapsed time so
+            // faster displays do not accelerate the animation.
+            elapsed.max(0.001)
         };
         app.last_tick = now;
         app.scene.as_mut().is_some_and(|scene| scene.frame(dt))
@@ -840,7 +992,9 @@ fn invalidate(hwnd: HWND) {
     let _marked = unsafe { InvalidateRect(hwnd, None, false) };
     PACER.with(|slot| {
         if let Some(pacer) = slot.borrow().as_ref() {
-            pacer.arm(frame_micros());
+            if !pacer.armed.get() {
+                pacer.arm(frame_micros(display_hz()));
+            }
         }
     });
 }
@@ -874,16 +1028,16 @@ fn paint_window(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: BeginPaint and EndPaint are paired on this HWND.
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    let quit = APP.with(|slot| {
+    let (quit, events) = APP.with(|slot| {
         let mut guard = slot.borrow_mut();
         let Some(app) = guard.as_mut() else {
-            return false;
+            return (false, None);
         };
         if ensure_target(app, hwnd).is_err() {
-            return false;
+            return (false, None);
         }
         let Some(target) = app.target.clone() else {
-            return false;
+            return (false, None);
         };
         let (px_w, px_h) = client_px(hwnd);
         // SAFETY: both pointers are locals and outlive the call.
@@ -911,6 +1065,14 @@ fn paint_window(hwnd: HWND) {
         if let Some(scene) = app.scene.as_mut() {
             scene.paint(&target, &app.fonts, width, height);
         }
+        // Publish only after the scene has painted its latest semantic tree.
+        // AccessKit defers UIA notifications: raise them after EndDraw and
+        // after this APP borrow is released, because they can re-enter wndproc.
+        let events = app.uia.as_mut().and_then(|uia| {
+            app.scene
+                .as_ref()
+                .and_then(|scene| uia.publish(app.render_dpi, scene.title(), scene.accessibility()))
+        });
         // SAFETY: balances BeginDraw. A failure means the device was lost; drop the target.
         let presented = if unsafe { target.EndDraw(None, None) }.is_err() {
             app.target = None;
@@ -931,12 +1093,18 @@ fn paint_window(hwnd: HWND) {
         if let Some(scene) = app.scene.as_mut() {
             scene.sync_caption(hwnd.0 as isize);
         }
-        presented.is_some_and(|at| {
-            app.scene
-                .as_mut()
-                .is_some_and(|scene| scene.on_presented(at))
-        })
+        (
+            presented.is_some_and(|at| {
+                app.scene
+                    .as_mut()
+                    .is_some_and(|scene| scene.on_presented(at))
+            }),
+            events,
+        )
     });
+    if let Some(events) = events {
+        events.raise();
+    }
     if quit {
         // SAFETY: this window's thread owns the message queue.
         unsafe { PostQuitMessage(0) };
@@ -999,5 +1167,22 @@ fn apply_frame(hwnd: HWND, dark: bool) {
             &corner as *const DWM_WINDOW_CORNER_PREFERENCE as *const core::ffi::c_void,
             std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_micros;
+
+    #[test]
+    fn frame_period_tracks_refresh_without_high_refresh_divisor_cliffs() {
+        assert_eq!(frame_micros(0), 33_333);
+        assert_eq!(frame_micros(60), 16_666);
+        assert_eq!(frame_micros(90), 11_111);
+        assert_eq!(frame_micros(100), 10_000);
+        assert_eq!(frame_micros(120), 8_333);
+        for hz in [144, 165, 216, 240, 280] {
+            assert_eq!(frame_micros(hz), 6_944);
+        }
     }
 }

@@ -8,7 +8,7 @@ use crate::anim::AnimationManager;
 use crate::anim::{
     Motion, TrackId, CH_ACCENT_B, CH_ACCENT_G, CH_ACCENT_R, CH_LIGHT, THEME, THEME_ID,
 };
-use crate::geom::{ink_on, mix};
+use crate::geom::{ink_on, luma, mix};
 
 /// Settings-page swatches, plus three more so a custom accent is obvious in the gallery.
 pub const ACCENTS: [([u8; 3], &str); 6] = [
@@ -41,7 +41,7 @@ impl ThemeMode {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub dark: bool,
     pub bg: [u8; 3],
@@ -68,6 +68,9 @@ pub struct Theme {
     pub mode: ThemeMode,
     pub system_light: bool,
     pub accent: [u8; 3],
+    /// When Windows High Contrast is active, this system-colour palette takes
+    /// precedence over the mode/accent animation. `None` is ordinary theming.
+    pub high_contrast: Option<Palette>,
 }
 
 impl Theme {
@@ -76,10 +79,24 @@ impl Theme {
             mode: ThemeMode::System,
             system_light,
             accent: ACCENTS[0].0,
+            high_contrast: system_contrast(),
         }
     }
 
+    /// Update the cached system palette from a host refresh. Returns whether
+    /// the appearance changed. The host refreshes on WM_SETTINGCHANGE.
+    pub fn set_system_contrast(&mut self, contrast: Option<Palette>) -> bool {
+        if self.high_contrast == contrast {
+            return false;
+        }
+        self.high_contrast = contrast;
+        true
+    }
+
     pub fn wants_light(self) -> bool {
+        if let Some(contrast) = self.high_contrast {
+            return !contrast.dark;
+        }
         match self.mode {
             ThemeMode::Light => true,
             ThemeMode::Dark => false,
@@ -136,6 +153,9 @@ impl Theme {
     }
 
     pub fn palette(&self, anim: &AnimationManager) -> Palette {
+        if let Some(contrast) = self.high_contrast {
+            return contrast;
+        }
         let t = anim.get(TrackId::new(THEME_ID, CH_LIGHT)).clamp(0.0, 1.0);
         let accent = [
             anim.get(TrackId::new(THEME_ID, CH_ACCENT_R))
@@ -150,6 +170,108 @@ impl Theme {
         ];
         blend(t, accent)
     }
+}
+
+fn contrast_palette(
+    window: [u8; 3],
+    text: [u8; 3],
+    highlight: [u8; 3],
+    highlight_text: [u8; 3],
+) -> Palette {
+    // Use only system-guaranteed foreground/background pairs. Surfaces share
+    // Window/WindowText instead of blending a normal-theme hover tint, and
+    // selection uses Highlight/HighlightText. Decorative hues become text ink
+    // so warning/battery state remains readable without relying on colour.
+    Palette {
+        dark: luma(window) < 0.5,
+        bg: window,
+        rail: window,
+        card: window,
+        control: window,
+        card_hover: window,
+        control_hover: window,
+        text,
+        muted: text,
+        line: text,
+        accent: highlight,
+        accent_ink: highlight_text,
+        warn: text,
+        bad: text,
+        charge: text,
+        shadow: window,
+    }
+}
+
+fn registry_color(name: &str, fallback: [u8; 3]) -> [u8; 3] {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let sub: Vec<u16> = "Control Panel\\Colors"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buffer = [0u16; 64];
+    let mut size = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: both names are NUL-terminated locals; buffer and size are valid outputs.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return fallback;
+    }
+    let length = (size as usize / std::mem::size_of::<u16>()).min(buffer.len());
+    let raw = String::from_utf16_lossy(&buffer[..length]);
+    let mut parts = raw.trim_matches('\0').split_whitespace();
+    let red = parts.next().and_then(|part| part.parse::<u8>().ok());
+    let green = parts.next().and_then(|part| part.parse::<u8>().ok());
+    let blue = parts.next().and_then(|part| part.parse::<u8>().ok());
+    match (red, green, blue) {
+        (Some(red), Some(green), Some(blue)) => [red, green, blue],
+        _ => fallback,
+    }
+}
+
+/// Windows High Contrast mode and its user-selected colours, cached by Theme.
+/// Ordinary mode returns None, including when the API cannot be queried.
+pub fn system_contrast() -> Option<Palette> {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: Default::default(),
+        lpszDefaultScheme: windows::core::PWSTR(std::ptr::null_mut()),
+    };
+    // SAFETY: HIGHCONTRASTW has cbSize initialised; the API writes only that struct.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            Some(&mut contrast as *mut HIGHCONTRASTW as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if !ok || contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 == 0 {
+        return None;
+    }
+    let black = [0, 0, 0];
+    let white = [255, 255, 255];
+    let window = registry_color("Window", black);
+    let text = registry_color("WindowText", white);
+    let highlight = registry_color("Highlight", [255, 255, 0]);
+    let highlight_text = registry_color("HighlightText", black);
+    Some(contrast_palette(window, text, highlight, highlight_text))
 }
 
 pub fn dark_palette(accent: [u8; 3]) -> Palette {
@@ -289,6 +411,45 @@ mod tests {
         let mid = blend(0.5, [0x3b, 0x82, 0xf6]);
         assert!(mid.bg[0] > 0x20 && mid.bg[0] < 0xf2);
         assert_eq!(mid.accent, [0x3b, 0x82, 0xf6]);
+    }
+
+    #[test]
+    fn high_contrast_uses_a_steady_system_palette_instead_of_accent_animation() {
+        let contrast = contrast_palette([0, 0, 0], [255, 255, 255], [255, 255, 0], [0, 0, 0]);
+        assert!(contrast.dark);
+        assert_eq!(contrast.bg, contrast.card);
+        assert_eq!(contrast.card_hover, contrast.card);
+        assert_eq!(contrast.control_hover, contrast.control);
+        assert_eq!(contrast.line, [255, 255, 255]);
+        assert_eq!(contrast.accent, [255, 255, 0]);
+        assert_eq!(contrast.accent_ink, [0, 0, 0]);
+        assert_eq!(contrast.bad, contrast.text);
+        let mut theme = Theme::new(false);
+        theme.set_system_contrast(Some(contrast));
+        let mut anim = AnimationManager::new();
+        theme.snap(&mut anim);
+        theme.accent = [215, 20, 80];
+        assert_eq!(theme.palette(&anim), contrast);
+        assert!(!theme.wants_light());
+        let light = contrast_palette([255, 255, 255], [0, 0, 0], [0, 0, 255], [255, 255, 255]);
+        theme.set_system_contrast(Some(light));
+        assert_eq!(theme.palette(&anim), light);
+        assert!(theme.wants_light());
+    }
+
+    #[test]
+    fn ordinary_theme_still_snaps_to_dark_and_light_endpoints() {
+        let mut theme = Theme::new(false);
+        theme.set_system_contrast(None);
+        let mut anim = AnimationManager::new();
+        theme.snap(&mut anim);
+        assert!(!theme.wants_light());
+        assert_eq!(theme.palette(&anim).bg, dark_palette(theme.accent).bg);
+        theme.system_light = true;
+        theme.mode = ThemeMode::System;
+        theme.snap(&mut anim);
+        assert!(theme.wants_light());
+        assert_eq!(theme.palette(&anim).bg, light_palette(theme.accent).bg);
     }
 
     #[test]

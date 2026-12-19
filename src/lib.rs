@@ -21,6 +21,7 @@ pub mod paint;
 pub mod text_edit;
 pub mod theme;
 mod tray_icon;
+pub mod ui;
 pub mod widgets;
 
 pub use anim::AnimationManager;

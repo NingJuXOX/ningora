@@ -12,6 +12,8 @@ name = "ningora-gallery"
 path = "src/bin/ningora-gallery/main.rs"
 
 [dependencies]
+accesskit = "0.24.1"
+accesskit_windows = "0.34.0"
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     "Win32_Foundation",
@@ -29,6 +31,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",

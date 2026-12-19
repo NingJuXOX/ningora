@@ -4,6 +4,7 @@
 use ningora::anim::{
     AnimationManager, Indicator, TrackId, CH_ARM, CH_REVEAL, CH_VALUE, KNOB, RAIL, REVEAL, TIP_ARM,
 };
+use ningora::frame::Scene;
 use ningora::geom::{place_popup, Rect};
 use ningora::interact::{
     hit_at, sync_visual, visual_of, CheckMark, Glyph, Hot, HotKind, LinkState, Role, StatusKind,
@@ -337,6 +338,10 @@ impl Gallery {
         self.theme.system_light = light;
     }
 
+    pub fn set_system_contrast(&mut self, contrast: Option<ningora::theme::Palette>) {
+        self.theme.set_system_contrast(contrast);
+    }
+
     pub fn set_system_dpi(&mut self, dpi: u32) {
         self.system_dpi = dpi.max(96);
     }
@@ -455,14 +460,6 @@ impl Gallery {
     pub fn wheel(&mut self, delta: i32) {
         let step = delta as f32 / 120.0 * 72.0;
         self.scroll = (self.scroll - step).clamp(0.0, self.max_scroll.max(0.0));
-    }
-
-    pub(crate) fn bench_scroll_ratio(&mut self, ratio: f32) {
-        self.scroll = self.max_scroll * ratio.clamp(0.0, 1.0);
-    }
-
-    pub(crate) fn bench_nav(&mut self, index: usize) {
-        self.nav = index % 3;
     }
 
     pub fn key(&mut self, vk: u16, shift: bool) -> bool {
@@ -1993,6 +1990,86 @@ fn remember(anchors: &mut Vec<(u32, Rect)>, id: u32, rect: Rect) {
         return;
     }
     anchors.push((id, rect));
+}
+
+impl Scene for Gallery {
+    fn title(&self) -> &str {
+        "Ningora 组件库"
+    }
+
+    fn class_name(&self) -> &str {
+        "NingoraGallery"
+    }
+
+    fn design_size(&self) -> (f32, f32) {
+        (1120.0, 760.0)
+    }
+
+    fn attach(&mut self, _hwnd: isize) {}
+
+    fn preferred_dpi(&self) -> Option<u32> {
+        Some(Gallery::desired_dpi(self))
+    }
+
+    fn set_dpi(&mut self, dpi: u32) {
+        self.set_system_dpi(dpi);
+    }
+
+    fn set_system_light(&mut self, light: bool) {
+        Gallery::set_system_light(self, light);
+    }
+
+    fn set_system_contrast(&mut self, contrast: Option<ningora::theme::Palette>) {
+        Gallery::set_system_contrast(self, contrast);
+    }
+
+    fn hand_cursor(&self) -> bool {
+        Gallery::hand_cursor(self)
+    }
+
+    fn dark_caption(&self) -> bool {
+        self.theme.palette(&self.anim).dark
+    }
+
+    fn frame(&mut self, dt: f32) -> bool {
+        Gallery::frame(self, Instant::now(), dt)
+    }
+
+    fn wants_frames(&self) -> bool {
+        Gallery::wants_frames(self)
+    }
+
+    fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        Gallery::pointer_move(self, x, y)
+    }
+
+    fn pointer_leave(&mut self) {
+        Gallery::pointer_leave(self);
+    }
+
+    fn pointer_down(&mut self, x: f32, y: f32) -> bool {
+        Gallery::pointer_down(self, x, y)
+    }
+
+    fn pointer_up(&mut self, x: f32, y: f32) -> bool {
+        Gallery::pointer_up(self, x, y)
+    }
+
+    fn wheel(&mut self, delta: i32) {
+        Gallery::wheel(self, delta);
+    }
+
+    fn key(&mut self, vk: u16, shift: bool) -> bool {
+        Gallery::key(self, vk, shift)
+    }
+
+    fn insert_char(&mut self, ch: char) -> bool {
+        Gallery::insert_char(self, ch)
+    }
+
+    fn paint(&mut self, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32) {
+        Gallery::paint(self, target, fonts, w, h);
+    }
 }
 
 #[cfg(test)]

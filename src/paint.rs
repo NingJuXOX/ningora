@@ -709,6 +709,29 @@ fn area_layout(value: &str, width: f32) -> Option<IDWriteTextLayout> {
     cached_layout(&format, value, width.max(8.0), 16000.0)
 }
 
+/// Natural or wrapped size of text in an existing font. Used by the declarative
+/// layout's injected measure; returns `None` before DirectWrite is initialized.
+pub fn measure_text(
+    format: &IDWriteTextFormat,
+    value: &str,
+    max_width: Option<f32>,
+) -> Option<(f32, f32)> {
+    if value.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let layout_width = max_width.unwrap_or(16000.0).max(1.0);
+    let layout = cached_layout(format, value, layout_width, 16000.0)?;
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    // SAFETY: writes into an initialised local structure owned by this frame.
+    unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+    let measured_width = if max_width.is_some() {
+        metrics.width.min(layout_width)
+    } else {
+        metrics.widthIncludingTrailingWhitespace.max(metrics.width)
+    };
+    Some((measured_width.max(0.0), metrics.height.max(0.0)))
+}
+
 /// Wrapped height of a text area, in the 16px area font.
 pub fn area_height(value: &str, width: f32) -> f32 {
     let Some(layout) = area_layout(value, width) else {

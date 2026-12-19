@@ -1,6 +1,6 @@
 <h1 align="center">Ningora</h1>
 
-Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite 上，即时模式——没有控件树、没有保留状态，一个场景每帧从设计令牌和动画值里画出来。仅依赖 `windows` crate，Rust 2021。
+Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite 上，使用 `windows` 和 AccessKit，Rust 2021。底层保留即时绘制 API；新增实验性的 `ningora::ui` 声明式层，用每帧重建的 `View` 描述界面，由 `Ui` 负责弹性布局、焦点、命中、动画和事件。
 
 <p align="center"><img src="assets/gallery.png" alt="ningora 展示页"></p>
 
@@ -8,7 +8,7 @@ Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite �
 
 ## 设计取向
 
-- 即时模式：无控件树、无 id 栈；命中测试由场景自己做，组件只暴露几何与状态函数。
+- 两档使用方式：底层 `widgets` 是即时绘制，命中与状态由场景自己管理；`ui::View` + `ui::Ui` 面向常规页面，业务状态仍在调用方，布局与交互交给运行时。
 - 一切视觉来自令牌：颜色、圆角、边框宽度、字重都在 `theme` 里；组件不写死颜色。
 - 动画集中管理：所有过渡由 `AnimationManager` 的轨道驱动，组件不持有私有计时器。
 - 单线程假设：渲染与命中都在窗口线程；内部用线程局部缓存（`thread_local`/`RefCell`）。
@@ -66,6 +66,69 @@ let mut paint = widgets::Paint {
 | `Flex::column(rect, gap)` / `Flex::row(...)` | 布局容器：`push` 每个子项主轴尺寸（或 `push_measure` 只读测量），`rects()` 取各子矩形 |
 | `Scroll { offset, max }` + `wheel(delta, step)` / `set_max(max)` | 列表页滚动状态：wheel 移动 offset 并 clamp，`set_max` 在内容高度变化时重钳；页面读 `offset` 平移绘制 |
 
+## 声明式界面（`ningora::ui`，实验性）
+
+把界面写成一棵每帧重建的值树，语法接近 HTML + 一小套 Flexbox；像 `id="…"` 一样用 `.key("…")` 给需要跨帧保留动画/焦点的元素稳定身份。事件是强类型 `M`，不用给每个控件手写数字 ID 和命中表。
+
+```rust
+use ningora::ui::{Size2, Ui, View};
+use ningora::theme::{dark_palette, ACCENTS};
+
+#[derive(Clone, Copy)] enum Msg { Save, Toggle, SetLevel(f32) }
+
+struct Page { ui: Ui<Msg>, saved: bool, enabled: bool, level: f32 }
+
+fn view(page: &Page) -> View<Msg> {
+    View::column().padding(28.0).gap(14.0)
+        .child(View::title("设置"))
+        .child(View::row().gap(10.0)
+            .child(View::primary_button("保存", Msg::Save).key("save"))
+            .child(View::toggle(page.enabled, Msg::Toggle).key("enabled"))
+            .child(View::text(if page.enabled { "已启用" } else { "已关闭" })))
+        .child(View::slider(page.level, Msg::SetLevel).key("level").width(280.0))
+        .child(View::caption(format!("亮度 {:.0}%", page.level * 100.0)))
+}
+
+fn paint(page: &mut Page, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32) {
+    let view = view(page);
+    page.ui.paint(&view, target, fonts, dark_palette(ACCENTS[0].0), Size2::new(w, h));
+}
+
+fn accept(page: &mut Page) {
+    for event in page.ui.take_events() {
+        match event.message {
+            Msg::Save => page.saved = true,
+            Msg::Toggle => page.enabled = !page.enabled,
+            Msg::SetLevel(level) => { page.level = level; page.saved = false; }
+        }
+    }
+}
+```
+
+宿主转发 `pointer_move/pointer_leave/pointer_down/pointer_up/wheel/insert_char` 与 `key_with_modifiers(vk, shift, ctrl)`（旧场景只实现 `key` 时默认回退，`ctrl` 为 false）；按键修饰状态由 `GetKeyState(VK_SHIFT/VK_CONTROL)` 读取，**不能**从 `WM_KEYDOWN.wParam`（那是虚拟键码）取位掩码。宿主场景在帧里 `tick(Instant::now(), dt)` 并在处理后 `take_events()`，`wants_frames()` 决定是否继续出帧。焦点文本框的 IME 位置从 `text_caret()` 取；`paint_scrolled_at` 用视口高度计算自然内容高度、裁剪绘制与命中，并返回当前滚动偏移。滚动页的 Tab 顺序包含完整内容而不只当前可见行；当焦点移到折叠线以下，运行时把控件滚入视口（保留 8 DIP 边距，过高控件优先对齐顶部），Shift+Tab 与循环回绕同样适用。完整可编译版本见 [examples/declarative.rs](examples/declarative.rs)：`cargo run --example declarative`（加 `-- --light` 用浅色调色板）。
+
+布局对照表（属性都挂在 `View` 上；默认 `column`，`.row()` 改成水平）：
+
+| CSS / HTML | `ningora::ui::View` | 说明 |
+|---|---|---|
+| `display: flex; flex-direction` | `.column()` / `.row()` | 主/交叉轴方向 |
+| `gap` | `.gap(12.0)` | 子项间距，DIP 像素 |
+| `padding` / `margin` | `.padding(24.0)` / `.margin(8.0)` / `.padding_xy(h, v)` | 像素，后续会扩展百分比等 |
+| `width` / `height` | `.width(280.0)` / `.width_percent(50.0)` / `.max_width(600.0)` | 固定 DIP 或相对父容器百分比，可设 min/max |
+| `flex-grow` / `flex-shrink` / `flex-basis` | `.grow(1.0)` / `.shrink(0.0)` / `.basis(120.0)` | 分配剩余/不足空间；basis 也可百分比 |
+| `align-items` / `align-self` | `.align_items(Align::Center)` / `.align_self(Align::Stretch)` | 交叉轴对齐 |
+| `justify-content` | `.justify_content(Justify::SpaceBetween)` | 主轴对齐 |
+| `id` | `.key("save")` | 稳定节点身份，保留焦点/动画轨道 |
+| `disabled` 属性 | `.disabled(true)` | 不命中、不可聚焦、视觉禁用 |
+
+当前覆盖：`row/column`、嵌套、固定/百分比宽高、min/max、grow/shrink/basis、padding/margin/gap、交叉/主轴对齐、按可用宽度测量文本高度；控件 `text/title/caption/mono`、`button/primary_button/danger_button`、`toggle`、`slider`、`divider`、`text_input`、`text_area`、`swatch`、`custom`。`text_input` 的值受控并在每次编辑后经 `on_change` 发出新字符串，`TextFilter::{Any, Digits, HexColor}` 可限制输入；`text_area` 使用完整 `TextEdit` 状态机（光标/选区、拖选、粘贴）；`custom(width, height, render)` 把一块矩形交给调用方绘制，`.on_click` 可让它可聚焦/点击；带子节点的 `custom(width, height, render)` 是带自绘底板的装饰容器。运行时管理悬停/按下/焦点动画、点击、开关、滑块拖动、Tab/Shift+Tab、Enter/Space、Esc、方向键调节滑块（Shift 步长更大），以及 Backspace/Delete/Home/End/Ctrl+A/C/V 文本编辑。
+
+**可访问性语义（无窗口数据层）**：在声明式节点上可链式标 `.accessible_name("刷新间隔")`、`.accessible_description("30 到 1800 秒")`、`.accessible_selected(true)`；按钮默认取可见标签，文本取内容，输入默认取占位文字，显式 key 是最后回退。每次布局/重绘后 `Ui::accessibility()` 给出按视图顺序的快照 `AccessibilityNode`：`role`（Group/Text/Button/Dialog/Status/Tab/Switch/Slider/TextInput/TextArea/Swatch/Divider/Custom；Status 表示非交互的短暂状态提示，不暴露 Click/Focus，Windows 映射为 UIA StatusBar，适配时设置 AccessKit live=Polite；Tab 供宿主自绘导航项表达可选中标签，带 `selected` 时映射为 UIA TabItem/SelectionItem；Dialog 供宿主自绘模态容器表达模态角色，适配时设置 AccessKit 的 modal 标志、不暴露 Click/Focus，宿主负责只发布弹窗子树并给其真实按钮建节点。Windows 自带 UIA 实际把该角色呈现为 `ControlType.Window`，应通过标准 `WindowPattern.Current.IsModal` 验证模态）、`name`、`description`、`value`、`numeric_value`（滑块 0..1）、`checked`、`selected`、`enabled`、`focused`、`bounds`（窗口 DIP）、`visible`、`parent` 和稳定 `key`/`id`；`accessibility_node(key)` 按键查询。屏幕外的键盘可达节点保留在树里且 `visible=false`，获得焦点滚动到视口后恢复可见。`Ui::prepare_scrolled(view, viewport, meter)` 是不建渲染目标的布局/命中/语义刷新入口，适合无窗口测试。带子节点的 `custom` 是装饰容器，会参与子节点布局、命中、绘制和语义树；没有子节点的 `custom(width, height, render)` 仍是固定尺寸自绘叶子。
+
+**Windows UI Automation 接入**：`frame::run_scene` 在 Windows 上为产品窗口挂接 AccessKit `Adapter`，响应 `WM_GETOBJECT`，在每次绘制发布语义树并在焦点切换时更新窗口焦点状态。AccessKit 的激活结果**在释放应用状态 `RefCell` 借用后**才转换为 `LRESULT`；树更新产生的队列事件也在 `EndDraw` 与借用释放后才 `raise()`。两者都可能同步重入 `WM_GETOBJECT`/绘制，不能在持锁期间调用，否则实窗会触发 `RefCell already borrowed`。系统通过此树可读取角色、名称、说明、值、范围、开关/选中/禁用/焦点状态与窗口物理像素边界。按钮暴露 Click/Focus；开关暴露 Click/Focus（Click 仍走原回调，不会在库内改业务状态）；滑块暴露 Focus、SetValue 与 Increment/Decrement，范围 0..1、步长 0.05，增减复用键盘同一回调与范围钳制；单行和多行输入暴露 Focus 与 SetValue。SetValue 与鼠标/键盘共用同一 `on_change` 回调：单行先检查过滤规则，不合法的整串值返回拒绝，空串及合法替换均发出完整新值；多行重置选区与滚动并把插入点放到末尾，受控场景须采纳完整消息后重建视图才会发布新值。Focus 走同一 `Tab` 焦点顺序并滚动到可见区域。界面线程之外到达的请求经窗口消息投递到界面线程，不在适配器线程修改状态。**覆盖边界**：库自动覆盖声明式页面内容区；非声明式区域须由宿主自行构造 `AccessibilityNode`（包括稳定的 `NodeId`、DIP bounds、`selected`）并返回合并后的快照。`AccessibilityRole::Tab`、`Dialog` 与 UIA 映射支持宿主自绘导航和模态容器；BatteryTray 已由宿主把导航栏和两种模态弹窗纳入语义树，并完成外部 UIA 的 TabItem SelectionItem/Focus、WindowPattern IsModal、模态按钮 Focus/Invoke 及取消后页面恢复验收。库不自动接管旧式 `widgets::dialog` 的宿主输入循环：模态时必须只发布 Dialog 子树、把真实按钮的 Focus/Click 接到宿主动作并拦截背景输入。系统标题栏、文本选区、滚动 pattern、富文本 UIA pattern 与忙碌/更广泛的主动通知尚未完整接入。Status 提供 polite live 基础语义；BatteryTray 宿主已把常规 toast 按真实可见性接入并实窗验证 `LiveRegionChanged`，库不会自动把旧式自绘 toast 或忙碌状态塞入树，也尚未自动覆盖所有命名/文案变化通知。实窗事件需 UI 客户端在新增/更新的 live 节点之前已激活提供器；首次激活只发布已有子树。该测试环境的 `.NET` 客户端读取 `LiveSetting` 返回 Unsupported Property，实窗已确认 StatusBar 角色、替换提示前后两次实时事件的缓存名称及输入框 ValueProperty 事件，未观测到独立的 NameProperty 回调，polite 元数据由单元测试确认。**已完成的实窗验收范围**：用 Windows 自带 `UIAutomationClient` 对 `examples/declarative` 的真实顶层窗口查询并操作——系统读到 9 个语义节点（文本、按钮、开关、Edit、Slider）；Invoke 保存后界面文本从“尚未保存”变为“已保存”；Toggle 后开关 On 且文本变为“已启用”；RangeValue.SetValue(0.6) 后滑块为 60%；Focus 后唯一焦点正确转移；ValuePattern.SetValue("AB") 更新受控状态；实际发送 Ctrl+V 把剪贴板文本插入备注并通过 UIA 读回，随后真实 Tab 从备注移到亮度、Shift+Tab 再移回备注。全程进程存活且无 RefCell panic。**尚待人工验收**：NVDA/Narrator 等真实读屏器的人工听读、真实桌面启用高对比度后的截图/听读、真实跨显示器 DPI 与多种缩放的目视验收，以及更严格的 10ms 呈现目标。外部 Windows UIA 已覆盖示例和 BatteryTray 三页、宿主导航及模态弹窗；合成 DPI 消息只验证宿主缩放与状态保持，不能外推为物理屏幕切换或人工听读已通过。
+
+**边界**：没有 CSS 选择器、级联、Grid、绝对定位、嵌套滚动容器或自动换行布局；滚动是 `paint_scrolled_at` 的整页滚动，自定义叶子须给定宽高并自行绘制。单行输入支持插入/删除、光标定位、Home/End、Ctrl+V 与过滤，但不建立选区（Ctrl+A/C 被消费但不选中文本；Ctrl+X 未接入）；多行输入不提供密码掩码或富文本。`ui` 是可与旧 API 并存的实验层：BatteryTray 面板三页已迁移，`ningora-gallery` 仍保留底层控件样本。
+
 ## 模块划分
 
 `widgets` 对外是一个整体（`widgets::button` 等名字不变），内部按职责分四个模块：`controls`（按钮/开关/勾选/滑块及行组合件）、`layout`（Flex/分隔/导航/步骤条/对话框/浮层）、`media`（电量/设备符号/卡片）、`text`（输入框/文字层级/光标助手）。新增控件时先选对模块；跨模块复用走 `super::` 导入，`Paint` 与命中入口 `hit` 在 `widgets/mod.rs`（`hit` 为 `pub(crate)`）。单元测试集中在 `widgets/mod.rs` 底部。
@@ -93,6 +156,7 @@ app.edit.key(&mut app.protocol, vk, shift, ctrl);  // 方向键/全选等
 - `AnimationManager`：每条轨道一个 `TrackId`（通道常量 `CH_HOVER/CH_PRESS/CH_FOCUS/CH_VALUE/CH_REVEAL/CH_LIGHT/CH_ACCENT_*`）；`set_goal(id, goal, motion)` 设目标，`tick(now, dt)` 推进，`get(id)` 读值，`moving()` 判断是否还有帧。
 - 令牌时长：悬停 0.11s 线性、按下 0.09s、主题 0.24s、旋钮/滑轨指数趋近、焦点/浮层 0.16s smoothstep；主题切换只换轨道目标，不要自己插值颜色。
 - `Theme { mode, accent }` + `ThemeMode { System, Light, Dark }`：`sync(&mut anim)` 把模式/主题色写进轨道，`palette(&anim)` 取当前调色板；`ACCENTS` 六枚主题色；`dark_palette/light_palette/blend` 为底层接口。
+- **高对比度**：`ningora::theme::system_contrast()` 用 `SPI_GETHIGHCONTRAST` 检测 Windows 高对比度，并从当前用户 `Control Panel\Colors` 读取 Window、WindowText、Highlight、HighlightText；`Theme::new` 自动读取，`Theme::set_system_contrast(Option<Palette>)` 供宿主刷新。`frame::run_scene` 启动与 `WM_SETTINGCHANGE` 时通知 `Scene::set_system_contrast`，BatteryTray 面板与 gallery 已接线。高对比度期间 `Theme::palette` 直接返回系统配色、不混合动画轨道：表面统一用 Window/WindowText，选中与主操作用 Highlight/HighlightText，告警/充电/电量文字改用前景墨色而不靠色相区分，边框用前景色。自绘调用方必须使用传入的 `palette` 而不是写死品牌色。当前只取上述四组系统颜色；悬停/卡片表面颜色可能与默认态相同，状态仍由边框、焦点环与文本表达。尚未在启用高对比度的真实桌面做截图/读屏验收。
 
 ## 绘制原语（paint.rs）
 
@@ -120,9 +184,10 @@ impl Scene for MyApp {
 }
 ```
 
-要点：`wants_frames()` 为 false 时窗口不跑帧节拍，需要重绘时自行 invalidate；DPI 由 host 按 DIP 缩放；键盘事件（Tab/方向键/Esc）在 host 转成 vk 交给场景。
+宿主按系统报告的刷新率安排动画帧，范围为 30–144 Hz。高刷屏上使用实际经过时间推进动画，输入事件不会重置既有定时器的截止时间。静止时 `wants_frames()` 返回 false，后台任务可调用 `frame::wake(hwnd)` 唤醒窗口。宿主按 DIP 处理缩放，并把键盘事件及修饰键交给场景。
 
 ## 展示页与门禁
 
-- `cargo run --bin ningora-gallery`：主题/主题色、DPI 芯片、组件五态并排与可点实物、对话框/浮层演示。
+- `cargo run --bin ningora-gallery`：主题/主题色、DPI 芯片、组件五态并排与可点实物、对话框/浮层演示（`gallery` 与产品面板共用 `frame::run_scene` 宿主）。
+- `cargo run --example declarative`：最小声明式设置页；接入 `Scene::accessibility/accessibility_action/key_with_modifiers/insert_char`，含可编辑备注、开关与滑块，可作为真实 UIA/键盘客户端的手工探针。
 - 提交前跑齐 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；改动推 main 后打 tag，下游以 tag 依赖，先推库再推下游。
