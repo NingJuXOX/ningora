@@ -1,8 +1,7 @@
 //! Fluent palette taken from the studio window.
 //!
-//! Dark values are the Fluent 2 neutral ramp. Light values are the cool blue-white
-//! the studio uses instead of warm grey. Accent is the only user-owned colour;
-//! ink on that accent flips when the swatch is light (amber).
+//! Cool neutrals. Accent is the only user-owned colour. Ink on a swatch
+//! and coloured text on a surface need opposite contrast adjustments.
 
 use crate::anim::AnimationManager;
 use crate::anim::{
@@ -20,7 +19,7 @@ pub const ACCENTS: [([u8; 3], &str); 6] = [
     ([0xe1, 0x1d, 0x48], "红"),
 ];
 
-pub const CONTROL_RADIUS: f32 = 6.0;
+pub const CONTROL_RADIUS: f32 = 9.0;
 pub const CARD_RADIUS: f32 = 10.0;
 pub const PILL_RADIUS: f32 = 999.0;
 
@@ -60,6 +59,15 @@ pub struct Palette {
     pub charge: [u8; 3],
     /// Shadow ink. Cool blue in light, black in dark. Same split as the studio.
     pub shadow: [u8; 3],
+}
+
+impl Palette {
+    /// Keep a custom tint readable against the surface, including pale yellows
+    /// on white and dark blues on slate. Follow the palette during a crossfade.
+    pub(crate) fn tinted_text(self, color: [u8; 3]) -> [u8; 3] {
+        let contrast = (luma(self.card) - luma(color)).abs();
+        mix(color, self.text, ((0.57 - contrast) * 1.45).min(0.79))
+    }
 }
 
 /// Theme goal. The painted palette is read back from AnimationManager.
@@ -277,15 +285,15 @@ pub fn system_contrast() -> Option<Palette> {
 pub fn dark_palette(accent: [u8; 3]) -> Palette {
     Palette {
         dark: true,
-        bg: [0x20, 0x20, 0x20],
-        rail: [0x1b, 0x1b, 0x1b],
-        card: [0x2b, 0x2b, 0x2b],
-        card_hover: [0x32, 0x32, 0x32],
-        control: [0x3d, 0x3d, 0x3d],
-        control_hover: [0x47, 0x47, 0x47],
-        text: [0xff, 0xff, 0xff],
-        muted: [0xc5, 0xc5, 0xc5],
-        line: [0x3d, 0x3d, 0x3d],
+        bg: [15, 20, 29],
+        rail: [20, 26, 36],
+        card: [27, 35, 48],
+        card_hover: [32, 42, 57],
+        control: [37, 47, 62],
+        control_hover: [49, 62, 80],
+        text: [242, 246, 255],
+        muted: [166, 183, 204],
+        line: [60, 74, 94],
         accent,
         accent_ink: ink_on(accent),
         warn: [0xfc, 0xd0, 0x4d],
@@ -298,15 +306,15 @@ pub fn dark_palette(accent: [u8; 3]) -> Palette {
 pub fn light_palette(accent: [u8; 3]) -> Palette {
     Palette {
         dark: false,
-        bg: [0xf2, 0xf6, 0xfc],
-        rail: [0xe6, 0xee, 0xf8],
-        card: [0xfa, 0xfd, 0xff],
+        bg: [243, 246, 250],
+        rail: [251, 253, 255],
+        card: [255, 255, 255],
         card_hover: [0xef, 0xf5, 0xfd],
-        control: [0xf7, 0xfb, 0xff],
+        control: [250, 252, 255],
         control_hover: [0xe9, 0xf0, 0xfb],
         text: [0x17, 0x22, 0x31],
         muted: [0x51, 0x60, 0x74],
-        line: [0xa6, 0xb6, 0xd2],
+        line: [184, 198, 217],
         accent,
         accent_ink: ink_on(accent),
         warn: [0x9d, 0x5d, 0x00],
@@ -393,14 +401,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn endpoints_match_studio_hex() {
+    fn endpoints_match_surface_colors() {
         let accent = [0x2f, 0x9e, 0x5b];
         let dark = blend(0.0, accent);
         let light = blend(1.0, accent);
-        assert_eq!(dark.bg, [0x20, 0x20, 0x20]);
-        assert_eq!(dark.card, [0x2b, 0x2b, 0x2b]);
-        assert_eq!(light.bg, [0xf2, 0xf6, 0xfc]);
-        assert_eq!(light.card, [0xfa, 0xfd, 0xff]);
+        assert_eq!(dark.bg, [15, 20, 29]);
+        assert_eq!(dark.card, [27, 35, 48]);
+        assert_eq!(light.bg, [243, 246, 250]);
+        assert_eq!(light.card, [255, 255, 255]);
         assert_eq!(light.text, [0x17, 0x22, 0x31]);
         assert!(dark.dark);
         assert!(!light.dark);
@@ -409,8 +417,30 @@ mod tests {
     #[test]
     fn mid_blend_is_between() {
         let mid = blend(0.5, [0x3b, 0x82, 0xf6]);
-        assert!(mid.bg[0] > 0x20 && mid.bg[0] < 0xf2);
+        assert_eq!(
+            mid.bg,
+            mix(
+                dark_palette(mid.accent).bg,
+                light_palette(mid.accent).bg,
+                0.5
+            )
+        );
         assert_eq!(mid.accent, [0x3b, 0x82, 0xf6]);
+    }
+
+    #[test]
+    fn colored_labels_survive_light_and_dark_accents() {
+        for accent in
+            ACCENTS
+                .iter()
+                .map(|&(c, _)| c)
+                .chain([[255; 3], [0; 3], [255, 255, 0], [0, 0, 96]])
+        {
+            for p in [light_palette(accent), dark_palette(accent)] {
+                let ink = p.tinted_text(accent);
+                assert!((luma(ink) - luma(p.card)).abs() > 0.47, "{p:?}: {ink:?}");
+            }
+        }
     }
 
     #[test]

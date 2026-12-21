@@ -51,6 +51,19 @@ pub fn button(
     visual: Visual,
     id: Option<u32>,
 ) {
+    action_button(paint, rect, label, None, role, visual, id);
+}
+
+/// Keep the icon and label centred as a unit inside a single hit target.
+pub fn action_button(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    label: &str,
+    icon: Option<Glyph>,
+    role: Role,
+    visual: Visual,
+    id: Option<u32>,
+) {
     let palette = paint.palette;
     let fill_color = match role {
         Role::Primary => mix(palette.accent, palette.text, visual.hover * 0.12),
@@ -102,11 +115,22 @@ pub fn button(
             alpha_of(visual),
         );
     }
+    let text = if let Some(icon) = icon {
+        let width =
+            paint::measure_text(&paint.fonts.control, label, None).map_or(0., |size| size.0);
+        let (x, y) = rect.center();
+        let left = x - 0.5 * (width + 25.);
+        let mark = Rect::new(left, y - 10. + visual.press, 20., 20.);
+        paint::glyph(paint.target, icon, mark, ink, fill_color);
+        Rect::new(rect.x + 25., rect.y + visual.press, rect.w - 25., rect.h)
+    } else {
+        rect
+    };
     paint::text(
         paint.target,
         &paint.fonts.control,
         label,
-        rect,
+        text,
         ink,
         alpha_of(visual),
     );
@@ -139,6 +163,59 @@ pub fn drag_handle(paint: &mut Paint<'_>, rect: Rect, visual: Visual) {
             1.0,
         );
     }
+}
+
+/// Round theme sample with an explicit check, independent of hue.
+pub fn color_choice(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    visual: Visual,
+    color: [u8; 3],
+    selected: bool,
+) {
+    let (x, y) = rect.center();
+    let r = rect.w.min(rect.h) * 0.36 + visual.hover * 1.5 - visual.press;
+    if selected {
+        paint::ellipse(paint.target, x, y, r + 3.5, r + 3.5, color, 1.);
+        paint::ellipse(paint.target, x, y, r + 2., r + 2., paint.palette.card, 1.);
+    }
+    paint::ellipse(paint.target, x, y, r, r, color, 1.);
+    if selected {
+        let ink = crate::geom::ink_on(color);
+        paint::line(paint.target, x - 6., y, x - 1.5, y + 4.5, ink, 1., 2.2);
+        paint::line(paint.target, x - 2.5, y + 4.5, x + 6., y - 4., ink, 1., 2.2);
+    }
+}
+
+/// The preview stays clickable even while a hex field contains partial input.
+pub fn color_picker_button(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    visual: Visual,
+    color: [u8; 3],
+    label: &str,
+) {
+    button(paint, rect, "", Role::Subtle, visual, None);
+    let (x, y) = rect.center();
+    let r = 10. + visual.hover - visual.press;
+    paint::ellipse(
+        paint.target,
+        x - 17.,
+        y,
+        r + 1.,
+        r + 1.,
+        paint.palette.line,
+        1.,
+    );
+    paint::ellipse(paint.target, x - 17., y, r, r, color, 1.);
+    paint::text(
+        paint.target,
+        &paint.fonts.control,
+        label,
+        Rect::new(rect.x + 28., rect.y, rect.w - 28., rect.h),
+        paint.palette.text,
+        1.,
+    );
 }
 
 fn fluent_mark(glyph: Glyph) -> Option<&'static str> {

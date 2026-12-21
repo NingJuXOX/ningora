@@ -35,6 +35,16 @@ impl<M> Ui<M> {
         radius: f32,
         on_move: fn(String, String) -> M,
     ) {
+        self.begin_reorder_with_radius(prefix, |_| radius, on_move);
+    }
+
+    /// Resolve the outline radius from the pressed card's actual layout bounds.
+    pub fn begin_reorder_with_radius(
+        &mut self,
+        prefix: &'static str,
+        radius: impl FnOnce(Rect) -> f32,
+        on_move: fn(String, String) -> M,
+    ) {
         let Some(pressed) = self.pressed else { return };
         if !self.focused_key().is_some_and(|k| k.starts_with(prefix)) {
             return;
@@ -55,6 +65,7 @@ impl<M> Ui<M> {
             slots.push((key.clone(), self.controls[id].bounds));
         }
         let Some(source) = source else { return };
+        let radius = radius(slots[source].1);
         if slots.len() > 1 {
             self.reorder = Some(Reorder {
                 slots,

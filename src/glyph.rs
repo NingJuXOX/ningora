@@ -124,6 +124,23 @@ impl Coverage {
         }
     }
 
+    /// Clockwise progress, starting at twelve o'clock.
+    pub fn progress_ring(&mut self, fraction: f64) {
+        use std::f64::consts::TAU;
+        let width = self.size * self.scale;
+        let radius = width as f64 * 0.5;
+        let band = (radius * 0.72).powi(2)..radius * radius;
+        for (i, v) in self.values.iter_mut().enumerate() {
+            let x = (i % width) as f64 + 0.5 - radius;
+            let y = (i / width) as f64 + 0.5 - radius;
+            if band.contains(&(x * x + y * y))
+                && (fraction >= 1. || x.atan2(-y).rem_euclid(TAU) < fraction * TAU)
+            {
+                *v = 1;
+            }
+        }
+    }
+
     pub fn alpha(&self, x: usize, y: usize) -> f64 {
         let mut count = 0_u32;
         for sy in 0..self.scale {
@@ -138,6 +155,52 @@ impl Coverage {
     }
 }
 
+// All four silhouettes share a 250-unit drawing grid. Round details scale with
+// the body, rather than turning into square cutouts when enlarged in a card.
+struct DeviceShape<'a> {
+    coverage: &'a mut Coverage,
+    cx: f64,
+    top: f64,
+    unit: f64,
+}
+
+impl DeviceShape<'_> {
+    fn rounded(&mut self, rect: [f64; 4], radius: f64, erase: bool) {
+        let [x, y, w, h] = rect;
+        self.coverage.rounded_rect(
+            self.cx + (x + w / 2.) * self.unit,
+            self.top + (y + h / 2.) * self.unit,
+            w * self.unit,
+            h * self.unit,
+            radius * self.unit,
+            erase,
+        );
+    }
+
+    fn outline(&mut self, start: (f64, f64), curves: &[[f64; 6]]) {
+        let mut points = vec![start];
+        let mut from = start;
+        for &[x1, y1, x2, y2, x3, y3] in curves {
+            // At the maximum 256px raster this keeps curve flattening below
+            // a supersample, including the tight transitions into the grips.
+            for step in 1..=24 {
+                let t = f64::from(step) / 24.;
+                let s = 1. - t;
+                points.push((
+                    s.powi(3) * from.0 + 3. * s * s * t * x1 + 3. * s * t * t * x2 + t.powi(3) * x3,
+                    s.powi(3) * from.1 + 3. * s * s * t * y1 + 3. * s * t * t * y2 + t.powi(3) * y3,
+                ));
+            }
+            from = (x3, y3);
+        }
+        for (x, y) in &mut points {
+            *x = self.cx + *x * self.unit;
+            *y = self.top + *y * self.unit;
+        }
+        self.coverage.polygon(&points);
+    }
+}
+
 pub fn draw_shape(
     coverage: &mut Coverage,
     kind: &str,
@@ -145,120 +208,92 @@ pub fn draw_shape(
     glyph_top: f64,
     glyph_height: f64,
 ) {
-    let cx = size as f64 / 2.0;
+    let mut shape = DeviceShape {
+        coverage,
+        cx: size as f64 / 2.,
+        top: glyph_top,
+        unit: glyph_height / 250.,
+    };
     match kind {
         "headphone" => {
-            coverage.upper_ring(
-                cx,
-                glyph_top + 0.54 * glyph_height,
-                0.46 * glyph_height,
-                0.34 * glyph_height,
+            shape.outline(
+                (-103., 169.),
+                &[
+                    [-105., 145., -106., 108., -94., 77.],
+                    [-79., 35., -44., 16., 0., 16.],
+                    [44., 16., 79., 35., 94., 77.],
+                    [106., 108., 105., 145., 103., 169.],
+                    [96., 169., 88., 169., 81., 169.],
+                    [83., 145., 83., 111., 74., 85.],
+                    [63., 53., 34., 38., 0., 38.],
+                    [-34., 38., -63., 53., -74., 85.],
+                    [-83., 111., -83., 145., -81., 169.],
+                ],
             );
-            for sign in [-1.0, 1.0] {
-                coverage.rounded_rect(
-                    cx + sign * 0.36 * glyph_height,
-                    glyph_top + 0.72 * glyph_height,
-                    0.30 * glyph_height,
-                    0.44 * glyph_height,
-                    0.15 * glyph_height,
-                    false,
-                );
-            }
+            shape.rounded([-114., 130., 52., 96.], 25., false);
+            shape.rounded([62., 130., 52., 96.], 25., false);
+            shape.rounded([-73., 151., 8., 52.], 4., true);
+            shape.rounded([65., 151., 8., 52.], 4., true);
         }
         "keyboard" => {
-            let h = glyph_height;
-            let body_w = 0.92 * h;
-            let body_h = 0.56 * h;
-            let body_y = glyph_top + 0.50 * h;
-            coverage.rounded_rect(cx, body_y, body_w, body_h, 0.10 * h, false);
-            let key = 0.105 * h;
-            let inset = 0.075 * h;
-            let left = cx - body_w / 2.0 + inset + key / 2.0;
-            let right = cx + body_w / 2.0 - inset - key / 2.0;
-            let step = (right - left) / 3.0;
-            let key_y = body_y - body_h / 2.0 + inset + key / 2.0;
-            for column in 0..4 {
-                coverage.rounded_rect(
-                    left + column as f64 * step,
-                    key_y,
-                    key,
-                    key,
-                    key * 0.28,
-                    true,
-                );
+            shape.rounded([-122., 52., 244., 146.], 28., false);
+            for row in 0..2 {
+                for col in 0..5 {
+                    shape.rounded(
+                        [
+                            -99. + f64::from(col) * 41.5,
+                            76. + f64::from(row) * 36.,
+                            32.,
+                            23.,
+                        ],
+                        7.,
+                        true,
+                    );
+                }
             }
-            let bar_h = key * 0.72;
-            let bar_y = body_y + body_h / 2.0 - inset - bar_h / 2.0;
-            let mid_y = (key_y + bar_y) / 2.0;
-            for column in 0..4 {
-                coverage.rounded_rect(
-                    left + column as f64 * step,
-                    mid_y,
-                    key * 0.92,
-                    key * 0.92,
-                    key * 0.26,
-                    true,
-                );
-            }
-            coverage.rounded_rect(cx, bar_y, body_w * 0.48, bar_h, bar_h * 0.4, true);
+            shape.rounded([-99., 148., 32., 23.], 7., true);
+            shape.rounded([-57., 148., 114., 23.], 7., true);
+            shape.rounded([67., 148., 32., 23.], 7., true);
         }
         "gamepad" => {
-            let h = glyph_height;
-            let body_y = glyph_top + 0.40 * h;
-            coverage.rounded_rect(cx, body_y, 0.84 * h, 0.40 * h, 0.15 * h, false);
-            let grip_y = glyph_top + 0.60 * h;
-            for sign in [-1.0, 1.0] {
-                coverage.rounded_rect(
-                    cx + sign * 0.28 * h,
-                    grip_y,
-                    0.30 * h,
-                    0.44 * h,
-                    0.13 * h,
-                    false,
-                );
+            shape.top += 20. * shape.unit;
+            shape.outline(
+                (-59., 29.),
+                &[
+                    [-83., 29., -96., 43., -103., 69.],
+                    [-111., 99., -123., 151., -105., 169.],
+                    [-87., 187., -69., 168., -48., 135.],
+                    [-40., 124., -33., 123., -20., 123.],
+                    [-7., 123., 7., 123., 20., 123.],
+                    [33., 123., 40., 124., 48., 135.],
+                    [69., 168., 87., 187., 105., 169.],
+                    [123., 151., 111., 99., 103., 69.],
+                    [96., 43., 83., 29., 59., 29.],
+                    [36., 29., 31., 36., 18., 36.],
+                    [6., 36., -6., 36., -18., 36.],
+                    [-31., 36., -36., 29., -59., 29.],
+                ],
+            );
+            shape.rounded([-66., 74., 44., 14.], 5., true);
+            shape.rounded([-51., 59., 14., 44.], 5., true);
+            for (dx, dy) in [(0., -1.), (1., 0.), (0., 1.), (-1., 0.)] {
+                shape.rounded([41. + dx * 18., 74. + dy * 18., 14., 14.], 7., true);
             }
-            let stick = 0.12 * h;
-            coverage.rounded_rect(cx - 0.15 * h, body_y, stick, stick, stick / 2.0, true);
-            let button = 0.068 * h;
-            let face_x = cx + 0.16 * h;
-            let spread = 0.085 * h;
-            for (dx, dy) in [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)] {
-                coverage.rounded_rect(
-                    face_x + dx * spread,
-                    body_y + dy * spread,
-                    button,
-                    button,
-                    button / 2.0,
-                    true,
-                );
-            }
+            shape.rounded([-10., 59., 20., 7.], 3.5, true);
         }
         _ => {
-            let body_w = 0.62 * glyph_height;
-            coverage.rounded_rect(
-                cx,
-                glyph_top + 0.48 * glyph_height,
-                body_w,
-                0.96 * glyph_height,
-                0.27 * glyph_height,
-                false,
+            shape.top += 10. * shape.unit;
+            shape.outline(
+                (0., 0.),
+                &[
+                    [-50., 0., -68., 32., -68., 87.],
+                    [-70., 165., -60., 216., 0., 216.],
+                    [60., 216., 70., 165., 68., 87.],
+                    [68., 32., 50., 0., 0., 0.],
+                ],
             );
-            coverage.rounded_rect(
-                cx,
-                glyph_top + 0.21 * glyph_height,
-                (0.13 * glyph_height).max(0.9),
-                (0.26 * glyph_height).max(1.6),
-                0.45,
-                true,
-            );
-            coverage.rounded_rect(
-                cx,
-                glyph_top + 0.40 * glyph_height,
-                body_w * 0.92,
-                (0.055 * glyph_height).max(0.55),
-                0.25,
-                true,
-            );
+            shape.rounded([-8., 25., 16., 40.], 8., true);
+            shape.rounded([-49., 80., 98., 9.], 4.5, true);
         }
     }
 }

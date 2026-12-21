@@ -12,11 +12,13 @@ use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 mod controls;
 mod layout;
 mod media;
+mod power;
 mod text;
 
 pub use controls::*;
 pub use layout::*;
 pub use media::*;
+pub use power::*;
 pub use text::*;
 
 pub struct Paint<'a> {

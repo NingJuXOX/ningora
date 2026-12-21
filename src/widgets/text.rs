@@ -25,6 +25,7 @@ pub fn text_field(
     id: Option<u32>,
 ) {
     let editing = caret.is_some();
+    let bounds = paint::field_bounds(paint.target, rect);
     let border = if visual.focus > 0.05 {
         paint.palette.accent
     } else if editing {
@@ -38,7 +39,7 @@ pub fn text_field(
     };
     frame(
         paint,
-        rect,
+        bounds,
         CONTROL_RADIUS,
         border,
         1.0,
@@ -84,7 +85,7 @@ pub fn text_field(
     if visual.focus > 0.01 {
         paint::focus_ring(
             paint.target,
-            rect,
+            bounds,
             CONTROL_RADIUS,
             paint.palette.accent,
             visual.focus,
@@ -204,7 +205,8 @@ pub fn accent_suffix(paint: &mut Paint<'_>, rect: Rect, caption: &str, hint: &st
         let offset = width.ceil() + 10.0;
         if offset < rect.w {
             let tail = Rect::new(rect.x + offset, rect.y, rect.w - offset, rect.h);
-            paint::text(paint.target, font, hint, tail, paint.palette.accent, 1.0);
+            let ink = paint.palette.tinted_text(paint.palette.accent);
+            paint::text(paint.target, font, hint, tail, ink, 1.0);
         }
     }
 }

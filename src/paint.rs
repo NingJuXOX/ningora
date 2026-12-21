@@ -1,5 +1,7 @@
 //! Direct2D helpers. Brushes are cached per target; drop them when the target is rebuilt.
 
+pub(crate) mod fx;
+
 use crate::geom::Rect;
 use crate::interact::Glyph;
 use crate::theme::{Palette, CARD_RADIUS, CONTROL_RADIUS};
@@ -23,7 +25,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_CHARACTER,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -135,6 +138,7 @@ fn meter_add(slot: &Cell<u64>, start: Instant) {
 }
 
 pub fn drop_brushes() {
+    fx::reset();
     BRUSHES.with(|slot| slot.borrow_mut().clear());
     IMAGES.with(|slot| slot.borrow_mut().clear());
     crate::tray_icon::drop_bitmaps();
@@ -281,6 +285,10 @@ pub struct Fonts {
     pub caption: IDWriteTextFormat,
     pub caption_center: IDWriteTextFormat,
     pub percent: IDWriteTextFormat,
+    pub(crate) device_name: IDWriteTextFormat,
+    pub(crate) device_name_small: IDWriteTextFormat,
+    pub(crate) reading: IDWriteTextFormat,
+    pub(crate) reading_small: IDWriteTextFormat,
     pub icon: IDWriteTextFormat,
     pub area: IDWriteTextFormat,
 }
@@ -301,6 +309,10 @@ impl Fonts {
             caption: text_format(write, 12.0, false, false, false)?,
             caption_center: text_format(write, 12.0, false, true, false)?,
             percent: text_format(write, 22.0, true, true, false)?,
+            device_name: single_line(write, 18.0)?,
+            device_name_small: single_line(write, 14.0)?,
+            reading: text_format(write, 44.0, true, true, false)?,
+            reading_small: text_format(write, 32.0, true, true, false)?,
             icon: icon_format(write, 16.0)?,
             area: {
                 let area = text_format(write, 16.0, false, false, true)?;
@@ -332,6 +344,20 @@ fn icon_format(write: &IDWriteFactory, size: f32) -> windows::core::Result<IDWri
     unsafe {
         format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    }
+    Ok(format)
+}
+
+fn single_line(write: &IDWriteFactory, size: f32) -> windows::core::Result<IDWriteTextFormat> {
+    let format = text_format(write, size, true, false, false)?;
+    let trim = DWRITE_TRIMMING {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        ..Default::default()
+    };
+    // SAFETY: the format is local. DirectWrite retains a reference to the ellipsis.
+    unsafe {
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        format.SetTrimming(&trim, &write.CreateEllipsisTrimmingSign(&format)?)?;
     }
     Ok(format)
 }
@@ -467,15 +493,10 @@ pub fn stroke(
     let Some(paint) = brush(target, rgb, alpha) else {
         return;
     };
-    // Snap to whole device pixels so all four edges cover identically.
-    let snapped = Rect::new(
-        rect.x.round(),
-        rect.y.round(),
-        rect.w.round(),
-        rect.h.round(),
-    );
+    // Keep fractional DIPs. Rounding the origin and extent separately shifts
+    // the centre of a growing outline by up to three quarters of a DIP.
     let rounded = D2D1_ROUNDED_RECT {
-        rect: rect_f(snapped),
+        rect: rect_f(rect),
         radiusX: radius,
         radiusY: radius,
     };
@@ -807,6 +828,29 @@ pub(crate) fn area_selection(
     selection: std::ops::Range<usize>,
     color: [u8; 3],
 ) {
+    area_range(target, value, inner, scroll, selection, color, false);
+}
+
+pub(crate) fn area_underline(
+    target: &ID2D1HwndRenderTarget,
+    value: &str,
+    inner: Rect,
+    scroll: f32,
+    range: std::ops::Range<usize>,
+    color: [u8; 3],
+) {
+    area_range(target, value, inner, scroll, range, color, true);
+}
+
+fn area_range(
+    target: &ID2D1HwndRenderTarget,
+    value: &str,
+    inner: Rect,
+    scroll: f32,
+    selection: std::ops::Range<usize>,
+    color: [u8; 3],
+    underline: bool,
+) {
     let Some(layout) = area_layout(value, inner.w) else {
         return;
     };
@@ -827,7 +871,20 @@ pub(crate) fn area_selection(
         for span in spans.iter().take(count as usize) {
             let rect = Rect::new(span.left, span.top, span.width.max(2.0), span.height);
             if !rect.misses_y(inner.y, inner.bottom()) {
-                fill(target, rect, 2.0, color, 0.3);
+                if underline {
+                    line(
+                        target,
+                        rect.x,
+                        rect.bottom() - 1.0,
+                        rect.right(),
+                        rect.bottom() - 1.0,
+                        color,
+                        1.0,
+                        1.0,
+                    );
+                } else {
+                    fill(target, rect, 2.0, color, 0.3);
+                }
             }
         }
     }
@@ -1034,7 +1091,21 @@ pub fn shadow(target: &ID2D1HwndRenderTarget, rect: Rect, radius: f32, palette: 
     }
 }
 
-/// Focus ring contracts from 6px out to 2.5px while fading in. Same curve as the studio edits.
+fn snap_edges(rect: Rect, scale: f32) -> Rect {
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (x, y) = (snap(rect.x), snap(rect.y));
+    Rect::new(x, y, snap(rect.right()) - x, snap(rect.bottom()) - y)
+}
+
+/// Snap only the frame, leaving text measurement, caret and hit testing in DIPs.
+pub(crate) fn field_bounds(target: &ID2D1HwndRenderTarget, rect: Rect) -> Rect {
+    let (mut x, mut y) = (0., 0.);
+    // SAFETY: both outputs are live locals. The host uses the same DPI on both axes.
+    unsafe { target.GetDpi(&mut x, &mut y) };
+    snap_edges(rect, if x > 0. { x / 96. } else { 1. })
+}
+
+/// The animated ring and the control share the same centre and corner centres.
 pub fn focus_ring(
     target: &ID2D1HwndRenderTarget,
     rect: Rect,
@@ -1045,20 +1116,8 @@ pub fn focus_ring(
     if gain <= 0.01 {
         return;
     }
-    let off = 6.0 + (2.5 - 6.0) * gain;
-    stroke(
-        target,
-        Rect::new(
-            rect.x - off,
-            rect.y - off,
-            rect.w + off * 2.0,
-            rect.h + off * 2.0,
-        ),
-        radius + off,
-        color,
-        gain,
-        1.5,
-    );
+    let off = 6.0 - 3.5 * gain.clamp(0., 1.);
+    stroke(target, rect.inset(-off), radius + off, color, gain, 1.5);
 }
 
 /// Drawing cursor for one glyph: the box centre, the scale factor derived from
@@ -1114,6 +1173,49 @@ pub fn glyph(target: &ID2D1HwndRenderTarget, kind: Glyph, rect: Rect, ink: [u8; 
         hole,
     };
     match kind {
+        Glyph::Devices => {
+            let s = marks.scale;
+            stroke(
+                target,
+                marks.at(-10., 2., 17., 13.),
+                2. * s,
+                ink,
+                1.,
+                1.7 * s,
+            );
+            marks.line(
+                target,
+                (cx - 2. * s, cy + 5. * s),
+                (cx - 2. * s, cy + 9. * s),
+                1.7,
+            );
+            marks.line(
+                target,
+                (cx - 6. * s, cy + 9. * s),
+                (cx + 2. * s, cy + 9. * s),
+                1.7,
+            );
+            let phone = marks.at(3., 8., 8., 12.);
+            fill(target, phone, 1.8 * s, hole, 1.);
+            stroke(target, phone, 1.8 * s, ink, 1., 1.7 * s);
+            ellipse(target, cx + 7. * s, cy + 7.4 * s, s, s, ink, 1.);
+        }
+        Glyph::Plug => {
+            let s = marks.scale;
+            for offset in [-3.8, 3.8] {
+                fill(target, marks.at(offset - 1., 0., 2., 6.), s, ink, 1.);
+            }
+            stroke(
+                target,
+                marks.at(-7., 6., 14., 10.),
+                3.5 * s,
+                ink,
+                1.,
+                1.9 * s,
+            );
+            fill(target, marks.at(-9., 5., 18., 2.), s, ink, 1.);
+            fill(target, marks.at(-1., 16., 2., 5.), s, ink, 1.);
+        }
         Glyph::Mouse => mouse(target, &marks),
         Glyph::Headphone => headphone(target, &marks),
         Glyph::Keyboard => keyboard(target, &marks),
@@ -1283,28 +1385,24 @@ fn close(target: &ID2D1HwndRenderTarget, marks: &Marks) {
 }
 
 fn gear(target: &ID2D1HwndRenderTarget, marks: &Marks) {
-    marks.fill(
-        target,
-        Rect::new(
-            marks.cx - 8.0 * marks.scale,
-            marks.cy - 8.0 * marks.scale,
-            16.0 * marks.scale,
-            16.0 * marks.scale,
-        ),
-        8.0 * marks.scale,
-        marks.ink,
-    );
-    marks.fill(
-        target,
-        Rect::new(
-            marks.cx - 3.0 * marks.scale,
-            marks.cy - 3.0 * marks.scale,
-            6.0 * marks.scale,
-            6.0 * marks.scale,
-        ),
-        3.0 * marks.scale,
-        marks.hole,
-    );
+    let (x, y, s) = (marks.cx, marks.cy, marks.scale);
+    for index in 0..8 {
+        let (a, b) = (index as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        marks.line(
+            target,
+            (x + 6.3 * s * a, y + 6.3 * s * b),
+            (x + 10.5 * s * a, y + 10.5 * s * b),
+            3.,
+        );
+    }
+    for (r, color) in [
+        (8.3, marks.ink),
+        (6.2, marks.hole),
+        (3.45, marks.ink),
+        (1.65, marks.hole),
+    ] {
+        ellipse(target, x, y, r * s, r * s, color, 1.);
+    }
 }
 
 fn more(target: &ID2D1HwndRenderTarget, marks: &Marks) {
@@ -1331,6 +1429,21 @@ pub fn card_radius() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{evict_before_insert, fnv1a, IMAGE_CACHE, LAYOUT_CACHE};
+
+    #[test]
+    fn animated_outline_keeps_matching_margins_on_fractional_dpi() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let field = super::snap_edges(super::Rect::new(643.25, 91.5, 110., 38.), scale);
+            for edge in [field.x, field.y, field.right(), field.bottom()] {
+                assert!((edge * scale - (edge * scale).round()).abs() < 0.001);
+            }
+            for frame in 0..=30 {
+                let outer = field.inset(-(6. - 3.5 * frame as f32 / 30.));
+                assert!(((field.x - outer.x) - (outer.right() - field.right())).abs() < 0.001);
+                assert!(((field.y - outer.y) - (outer.bottom() - field.bottom())).abs() < 0.001);
+            }
+        }
+    }
 
     #[test]
     fn eviction_only_kicks_in_at_the_cap() {

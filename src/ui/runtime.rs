@@ -138,6 +138,7 @@ enum ControlKind<M> {
 #[derive(Clone, Copy)]
 struct TextCursor {
     caret: usize,
+    selected_all: bool,
 }
 
 struct ControlEntry<M> {
@@ -226,6 +227,7 @@ pub struct Ui<M> {
     scroll_max: f32,
     hit_clip: Option<Rect>,
     text_caret: Option<Rect>,
+    preedit: Option<(NodeId, String, usize)>,
 }
 
 impl<M> Ui<M> {
@@ -253,6 +255,7 @@ impl<M> Ui<M> {
             scroll_max: 0.0,
             hit_clip: None,
             text_caret: None,
+            preedit: None,
         }
     }
 
@@ -281,6 +284,11 @@ impl<M> Ui<M> {
     }
     pub fn hovered(&self) -> Option<NodeId> {
         self.hovered
+    }
+
+    /// Stable application key under the pointer, even after a layout change.
+    pub fn hovered_key(&self) -> Option<&str> {
+        self.controls.get(&self.hovered?)?.key.as_deref()
     }
 
     /// Keys of the pressed control and a different drop target under the
@@ -482,7 +490,11 @@ impl<M> Ui<M> {
         if self.focus == next {
             return;
         }
+        self.preedit = None;
         if let Some(old) = self.focus.take() {
+            if let Some(cursor) = self.text_cursors.get_mut(&old) {
+                cursor.selected_all = false;
+            }
             self.set_channel(old, CH_FOCUS, 0.0, FOCUS);
             if self
                 .controls
@@ -597,7 +609,13 @@ impl<M> Ui<M> {
             return;
         };
         let caret = widgets::caret_index(value, hit.rect, x).min(value.chars().count());
-        self.text_cursors.insert(id, TextCursor { caret });
+        self.text_cursors.insert(
+            id,
+            TextCursor {
+                caret,
+                selected_all: false,
+            },
+        );
     }
 
     fn move_area_pointer(&mut self, id: NodeId, x: f32, y: f32, dragging: bool) {
@@ -780,10 +798,10 @@ impl<M> Ui<M> {
             } => {
                 let value = filter.clean(value);
                 let length = value.chars().count();
-                let cursor = self
-                    .text_cursors
-                    .entry(id)
-                    .or_insert(TextCursor { caret: length });
+                let cursor = self.text_cursors.entry(id).or_insert(TextCursor {
+                    caret: length,
+                    selected_all: false,
+                });
                 cursor.caret = cursor.caret.min(length);
                 Some((
                     ControlKind::TextInput {
@@ -1105,7 +1123,9 @@ impl<M> Ui<M> {
             palette,
             lifted: None,
         };
-        paint::clip_push(target, clip);
+        // Focus rings animate up to 6 DIP outside layout bounds (plus stroke).
+        // Keep hit testing on the viewport, but leave room for visual overflow.
+        paint::clip_push(target, clip.inset(-7.0));
         self.draw(
             view,
             &layout,
@@ -1127,7 +1147,14 @@ impl<M> Ui<M> {
             };
             paint::shadow(target, rect, radius, &palette);
             render(&mut paint, rect, Visual::pressed());
-            paint::stroke(target, rect.inset(0.75), radius, palette.accent, 1.0, 1.5);
+            paint::stroke(
+                target,
+                rect.inset(0.75),
+                (radius - 0.75).max(0.0),
+                palette.accent,
+                1.0,
+                1.5,
+            );
         }
         paint::clip_pop(target);
         self.last_layout = Some(layout);
@@ -1243,6 +1270,19 @@ impl<M> Ui<M> {
                         .map_or(value.chars().count(), |cursor| cursor.caret)
                         .min(value.chars().count())
                 });
+                let preview = self
+                    .preedit
+                    .as_ref()
+                    .filter(|(owner, _, _)| *owner == id)
+                    .map(|(_, text, cursor)| {
+                        let selected = self.text_cursors.get(&id).is_some_and(|c| c.selected_all);
+                        preedit_preview(value, caret.unwrap_or(0), selected, text, *cursor)
+                    });
+                let (value, caret) = preview
+                    .as_ref()
+                    .map_or((value.as_str(), caret), |(text, cursor)| {
+                        (text.as_str(), Some(*cursor))
+                    });
                 let mut scratch = Vec::new();
                 let mut paint = widgets::Paint {
                     target,
@@ -1251,8 +1291,51 @@ impl<M> Ui<M> {
                     hits: &mut scratch,
                 };
                 widgets::text_field(&mut paint, rect, value, placeholder, caret, visual, None);
+                if let Some((_, text, _)) =
+                    self.preedit.as_ref().filter(|(owner, _, _)| *owner == id)
+                {
+                    let selected = self.text_cursors.get(&id).is_some_and(|c| c.selected_all);
+                    let start = if selected {
+                        0
+                    } else {
+                        self.text_cursors.get(&id).map_or(0, |c| c.caret)
+                    };
+                    let left = rect.x + 12.0 + paint::text_prefix_width(value, start);
+                    let right = rect.x
+                        + 12.0
+                        + paint::text_prefix_width(value, start + text.chars().count());
+                    paint::clip_push(target, rect.inset(8.0));
+                    paint::line(
+                        target,
+                        left,
+                        rect.bottom() - 8.0,
+                        right,
+                        rect.bottom() - 8.0,
+                        palette.text,
+                        1.0,
+                        1.0,
+                    );
+                    paint::clip_pop(target);
+                }
                 if let Some(index) = caret {
                     let x = rect.x + 12.0 + paint::text_prefix_width(value, index);
+                    if self
+                        .text_cursors
+                        .get(&id)
+                        .is_some_and(|cursor| cursor.selected_all)
+                        && !value.is_empty()
+                        && preview.is_none()
+                    {
+                        let width = paint::text_prefix_width(value, value.chars().count())
+                            .min(rect.w - 20.);
+                        paint::fill(
+                            target,
+                            Rect::new(rect.x + 12., rect.y + 8., width, rect.h - 16.),
+                            2.,
+                            palette.accent,
+                            0.25,
+                        );
+                    }
                     self.text_caret =
                         Some(Rect::new(x, rect.y + 8.0, 1.5, (rect.h - 16.0).max(8.0)));
                 }
@@ -1273,6 +1356,16 @@ impl<M> Ui<M> {
                     hits: &mut scratch,
                 };
                 let edit = self.text_edits.entry(id).or_default();
+                edit.set_bounds(rect);
+                let mut preview = self
+                    .preedit
+                    .as_ref()
+                    .filter(|(owner, _, _)| *owner == id)
+                    .map(|(_, text, cursor)| edit.preedit_preview(value, text, *cursor));
+                let (value, edit, underline) = match preview.as_mut() {
+                    Some((text, preview, range)) => (text.as_str(), preview, Some(range.clone())),
+                    None => (value.as_str(), edit, None),
+                };
                 let _height = text_edit::text_area(
                     &mut paint,
                     rect,
@@ -1285,6 +1378,12 @@ impl<M> Ui<M> {
                 );
                 if editing {
                     self.text_caret = edit.caret_rect(value);
+                }
+                if let Some(range) = underline {
+                    let inner = rect.inset(10.0);
+                    paint::clip_push(target, inner);
+                    paint::area_underline(target, value, inner, edit.scroll(), range, palette.text);
+                    paint::clip_pop(target);
                 }
             }
             NodeKind::Swatch { color } => {
@@ -1437,7 +1536,13 @@ impl<M: Clone> Ui<M> {
     }
 
     fn set_text_value(&mut self, id: NodeId, value: String, caret: usize) {
-        self.text_cursors.insert(id, TextCursor { caret });
+        self.text_cursors.insert(
+            id,
+            TextCursor {
+                caret,
+                selected_all: false,
+            },
+        );
         self.emit_text_change(id, value);
     }
 
@@ -1465,6 +1570,21 @@ impl<M: Clone> Ui<M> {
             Some(ControlKind::TextInput { filter, .. }) => *filter,
             _ => return,
         };
+        // A pasted colour replaces the whole swatch, regardless of caret position.
+        if filter == TextFilter::HexColor && incoming.len() > 1 {
+            let raw = incoming.trim();
+            let hex = raw.strip_prefix('#').unwrap_or(raw);
+            if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return;
+            }
+            let value = match hex.len() {
+                3 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
+                6 => hex.to_owned(),
+                _ => return,
+            };
+            self.set_text_value(id, value.to_ascii_uppercase(), 6);
+            return;
+        }
         let incoming: Vec<char> = incoming.chars().filter(|ch| filter.accepts(*ch)).collect();
         if incoming.is_empty() {
             return;
@@ -1472,6 +1592,18 @@ impl<M: Clone> Ui<M> {
         let Some(current) = self.text_value(id) else {
             return;
         };
+        if self
+            .text_cursors
+            .get(&id)
+            .is_some_and(|cursor| cursor.selected_all)
+        {
+            let len = incoming.len();
+            self.set_text_value(id, incoming.into_iter().collect(), len);
+            return;
+        }
+        if filter == TextFilter::HexColor && current.len() >= 6 {
+            return;
+        }
         let mut chars: Vec<char> = current.chars().collect();
         let len = chars.len();
         let mut caret = self
@@ -1519,6 +1651,47 @@ impl<M: Clone> Ui<M> {
         true
     }
 
+    /// Editable fields render transient IME text without changing the model.
+    pub fn inline_ime(&self) -> bool {
+        self.focus
+            .and_then(|id| self.controls.get(&id))
+            .is_some_and(|entry| {
+                !entry.disabled
+                    && matches!(
+                        entry.kind,
+                        ControlKind::TextInput { .. } | ControlKind::TextArea { .. }
+                    )
+            })
+    }
+
+    pub fn ime_preedit(&mut self, text: &str, cursor: usize) -> bool {
+        self.preedit = self
+            .focus
+            .filter(|_| self.inline_ime())
+            .and_then(|id| (!text.is_empty()).then(|| (id, text.to_owned(), cursor)));
+        true
+    }
+
+    pub fn ime_commit(&mut self, text: &str) -> bool {
+        self.preedit = None;
+        if self.inline_ime() {
+            if let Some(id) = self.focus {
+                if let Some(mut value) = self.area_value(id) {
+                    if let Some(edit) = self.text_edits.get_mut(&id) {
+                        let before = value.clone();
+                        edit.insert_text(&mut value, text);
+                        if value != before {
+                            self.emit_text_change(id, value);
+                        }
+                    }
+                } else {
+                    self.insert_text(id, text);
+                }
+            }
+        }
+        true
+    }
+
     fn edit_text_key(&mut self, id: NodeId, vk: u16, _shift: bool, ctrl: bool) -> bool {
         if matches!(
             self.controls.get(&id),
@@ -1554,7 +1727,29 @@ impl<M: Clone> Ui<M> {
         }
         if ctrl {
             match vk {
-                0x41 | 0x43 => return true,
+                0x41 => {
+                    let caret = self.text_value(id).map_or(0, |value| value.chars().count());
+                    self.text_cursors.insert(
+                        id,
+                        TextCursor {
+                            caret,
+                            selected_all: caret > 0,
+                        },
+                    );
+                    return true;
+                }
+                0x43 => {
+                    if self
+                        .text_cursors
+                        .get(&id)
+                        .is_some_and(|cursor| cursor.selected_all)
+                    {
+                        if let Some(value) = self.text_value(id) {
+                            let _copied = crate::clipboard::copy(&value);
+                        }
+                    }
+                    return true;
+                }
                 0x56 => {
                     if let Some(text) = crate::clipboard::text() {
                         self.insert_text(id, &text);
@@ -1571,6 +1766,14 @@ impl<M: Clone> Ui<M> {
         const HOME: u16 = 0x24;
         const END: u16 = 0x23;
         if matches!(vk, BACK | DELETE) {
+            if self
+                .text_cursors
+                .get(&id)
+                .is_some_and(|cursor| cursor.selected_all)
+            {
+                self.set_text_value(id, String::new(), 0);
+                return true;
+            }
             let Some(value) = self.text_value(id) else {
                 return false;
             };
@@ -1593,10 +1796,14 @@ impl<M: Clone> Ui<M> {
         }
         if matches!(vk, LEFT | RIGHT | HOME | END) {
             let len = self.text_value(id).map_or(0, |value| value.chars().count());
-            let cursor = self
-                .text_cursors
-                .entry(id)
-                .or_insert(TextCursor { caret: len });
+            let cursor = self.text_cursors.entry(id).or_insert(TextCursor {
+                caret: len,
+                selected_all: false,
+            });
+            if cursor.selected_all && vk == LEFT {
+                cursor.caret = 0;
+            }
+            cursor.selected_all = false;
             cursor.caret = cursor.caret.min(len);
             cursor.caret = match vk {
                 LEFT => cursor.caret.saturating_sub(1),
@@ -1794,11 +2001,112 @@ impl<M> Default for Ui<M> {
     }
 }
 
+fn preedit_preview(
+    value: &str,
+    caret: usize,
+    selected_all: bool,
+    text: &str,
+    cursor: usize,
+) -> (String, usize) {
+    let mut chars: Vec<char> = if selected_all {
+        Vec::new()
+    } else {
+        value.chars().collect()
+    };
+    let start = if selected_all {
+        0
+    } else {
+        caret.min(chars.len())
+    };
+    chars.splice(start..start, text.chars());
+    (
+        chars.into_iter().collect(),
+        start + cursor.min(text.chars().count()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::layout::{Align, FontRole, LayoutElement, Style, TextMeasure, TextRequest};
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn ime_preview_is_transient_and_commit_replaces_selection_once() {
+        let view = View::text_input("VK M5", "name", Msg::Text)
+            .key("name")
+            .width(220.0);
+        let mut ui = ui_with(&view);
+        let rect = hit(&ui, "name");
+        ui.pointer_down(rect.x + 15.0, rect.y + 10.0);
+        ui.pointer_up(rect.x + 15.0, rect.y + 10.0);
+        ui.key_with_modifiers(0x41, false, true);
+        assert!(ui.inline_ime());
+        ui.ime_preedit("nan'k", 3);
+        assert_eq!(
+            ui.focus.and_then(|id| ui.text_value(id)).as_deref(),
+            Some("VK M5")
+        );
+        assert!(ui.take_events().is_empty());
+        ui.ime_preedit("", 0);
+        assert!(
+            ui.take_events().is_empty(),
+            "cancelling cannot edit the name"
+        );
+        ui.ime_preedit("ni", 2);
+        ui.ime_commit("你");
+        assert_eq!(ui.take_events().len(), 1);
+        assert_eq!(
+            ui.focus.and_then(|id| ui.text_value(id)).as_deref(),
+            Some("你")
+        );
+        assert!(ui.preedit.is_none());
+        assert_eq!(
+            preedit_preview("A🦀B", 2, false, "你好", 1),
+            ("A🦀你好B".into(), 3)
+        );
+        ui.set_focus(None);
+        assert!(!ui.inline_ime());
+    }
+
+    #[test]
+    fn multiline_ime_commits_once_and_filtered_fields_keep_their_rules() {
+        let view = View::text_area("{\n  \"名称\": \"鼠标\"\n}", "protocol", Msg::Text)
+            .key("protocol")
+            .width(240.0)
+            .height(140.0);
+        let mut ui = ui_with(&view);
+        ui.key(0x09, false);
+        assert!(ui.inline_ime());
+        ui.key_with_modifiers(0x41, false, true);
+        ui.ime_preedit("zhong'wen", 5);
+        assert!(ui.take_events().is_empty());
+        ui.ime_preedit("", 0);
+        assert!(ui.take_events().is_empty());
+        ui.ime_preedit("zhong'wen", 9);
+        ui.ime_commit("中文\n第二行");
+        let events = ui.take_events();
+        assert!(
+            matches!(events.as_slice(), [UiEvent { message: Msg::Text(text), .. }] if text == "中文\n第二行")
+        );
+        assert!(ui.preedit.is_none());
+        for filter in [TextFilter::Digits, TextFilter::HexColor] {
+            let view = View::text_input("12", "filtered", Msg::Text)
+                .key("filtered")
+                .text_filter(filter)
+                .width(96.0);
+            let mut ui = ui_with(&view);
+            ui.key(0x09, false);
+            assert!(ui.inline_ime());
+            ui.ime_preedit("zhong", 5);
+            ui.ime_commit("中");
+            assert!(ui.take_events().is_empty());
+            assert_eq!(
+                ui.focus.and_then(|id| ui.text_value(id)).as_deref(),
+                Some("12")
+            );
+        }
+    }
 
     struct Meter;
     impl TextMeasure for Meter {
@@ -2348,6 +2656,31 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message, Msg::Save);
         assert_eq!(events[0].key.as_deref(), Some("device-card"));
+    }
+
+    #[test]
+    fn paste_hex_replaces_existing_colour_and_ctrl_a_allows_retyping() {
+        let view = View::text_input("2F9E5B", "", Msg::Text)
+            .key("color")
+            .text_filter(TextFilter::HexColor);
+        let mut ui = ui_with(&view);
+        let id = ui.accessibility_node("color").map(|n| n.id);
+        assert!(id.is_some());
+        let Some(id) = id else { return };
+        ui.set_focus(Some(id));
+        ui.insert_text(id, " #abc ");
+        assert_eq!(ui.text_value(id).as_deref(), Some("AABBCC"));
+        ui.insert_text(id, "#fa105e");
+        ui.insert_text(id, "#BAD9999");
+        ui.insert_text(id, "#66xx22");
+        ui.insert_char('0');
+        assert_eq!(ui.text_value(id).as_deref(), Some("FA105E"));
+        assert!(ui.key_with_modifiers(0x41, false, true));
+        ui.insert_char('3');
+        assert_eq!(ui.text_value(id).as_deref(), Some("3"));
+        assert!(ui.key_with_modifiers(0x41, false, true));
+        ui.key(0x08, false);
+        assert_eq!(ui.text_value(id).as_deref(), Some(""));
     }
 
     #[test]

@@ -81,6 +81,8 @@ pub enum Role {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
+    Devices,
+    Plug,
     Add,
     Refresh,
     Close,

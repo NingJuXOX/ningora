@@ -75,6 +75,30 @@ impl TextEdit {
         self.selection
     }
 
+    /// Build a disposable composition view; the committed selection, caret and
+    /// scroll remain intact so cancellation never edits the underlying text.
+    pub(crate) fn preedit_preview(
+        &self,
+        value: &str,
+        incoming: &str,
+        cursor: usize,
+    ) -> (String, Self, std::ops::Range<usize>) {
+        let mut preview = self.clone();
+        preview.sync(value.chars().count());
+        let start = preview.selection.map_or(preview.caret, |(a, _)| a);
+        let mut text = value.to_owned();
+        preview.insert_text(&mut text, incoming);
+        let end = preview.caret;
+        preview.caret = start + cursor.min(end.saturating_sub(start));
+        preview.anchor = preview.caret;
+        preview.reveal(&text);
+        (text, preview, start..end)
+    }
+
+    pub(crate) fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+
     pub const fn scroll(&self) -> f32 {
         self.scroll
     }
@@ -347,10 +371,11 @@ pub fn text_area(
     id: Option<u32>,
 ) -> f32 {
     edit.bounds = rect;
+    let bounds = paint::field_bounds(paint.target, rect);
     let radius = CONTROL_RADIUS;
     widgets::frame(
         paint,
-        rect,
+        bounds,
         radius,
         mix(paint.palette.line, paint.palette.accent, visual.focus),
         1.0,
@@ -423,7 +448,7 @@ pub fn text_area(
     }
     paint::focus_ring(
         paint.target,
-        rect,
+        bounds,
         radius,
         paint.palette.accent,
         visual.focus,
@@ -435,6 +460,31 @@ pub fn text_area(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_preedit_preserves_committed_selection_and_cursor() {
+        let text = "第一行\n🦀中文末尾";
+        let mut edit = TextEdit::new();
+        edit.reset(text);
+        let mut source = text.to_owned();
+        edit.key(&mut source, 0x25, true, false);
+        edit.key(&mut source, 0x25, true, false);
+        let caret = edit.caret();
+        let selection = edit.selection();
+        let scroll = edit.scroll();
+        let (preview, transient, range) = edit.preedit_preview(text, "nan'k", 3);
+        assert_eq!(preview, "第一行\n🦀中文nan'k");
+        assert_eq!(transient.caret(), 10);
+        assert_eq!(range, 7..12);
+        assert!(transient.selection().is_none());
+        assert_eq!(
+            (edit.caret(), edit.selection(), edit.scroll()),
+            (caret, selection, scroll)
+        );
+        let mut committed = text.to_owned();
+        edit.insert_text(&mut committed, "南开");
+        assert_eq!(committed, "第一行\n🦀中文南开");
+    }
 
     #[test]
     fn reset_puts_the_caret_at_the_end() {

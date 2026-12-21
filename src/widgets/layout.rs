@@ -213,7 +213,7 @@ pub fn stepper(paint: &mut Paint<'_>, rect: Rect, labels: &[&str], step: usize) 
         }
         let on = index == step;
         let ink = if on {
-            paint.palette.accent
+            paint.palette.tinted_text(paint.palette.accent)
         } else {
             paint.palette.line
         };
@@ -279,53 +279,39 @@ pub fn navigation(paint: &mut Paint<'_>, rect: Rect, nav: &Nav<'_>) {
     } = *nav;
 
     paint::fill(paint.target, rect, 8.0, paint.palette.rail, 1.0);
-    let count = items.len().max(1) as f32;
     let vertical = rect.h > rect.w;
-    let slots = if vertical {
-        let gap = 8.0;
-        let inner = rect.inset(8.0);
-        let slot_h = (inner.h - gap * (count - 1.0)) / count;
-        (0..items.len())
-            .map(|i| {
-                Rect::new(
-                    inner.x,
-                    inner.y + i as f32 * (slot_h + gap),
-                    inner.w,
-                    slot_h,
-                )
-            })
-            .collect::<Vec<_>>()
-    } else {
-        let inner = rect.inset(4.0);
-        let slot_w = inner.w / count;
-        (0..items.len())
-            .map(|i| Rect::new(inner.x + i as f32 * slot_w, inner.y, slot_w, inner.h))
-            .collect::<Vec<_>>()
-    };
+    let selected_ink = paint.palette.tinted_text(paint.palette.accent);
     for (index, item) in items.iter().enumerate() {
-        let slot = slots[index];
+        let slot = nav_slot(rect, items.len(), index);
         let visual = visuals.get(index).copied().unwrap_or(Visual::rest());
         let on = (selected - index as f32).abs() < 0.5;
         let hot = visual.hover.max(visual.press);
-        if hot > 0.01 && !visual.disabled {
-            paint::fill(paint.target, slot, 6.0, paint.palette.control_hover, hot);
+        let mut hole = paint.palette.rail;
+        if !visual.disabled {
+            hole = mix(hole, paint.palette.control_hover, hot);
+            if vertical && icons.is_some() {
+                // Tie selection to the live marker so it crossfades in transit.
+                let active = marker.map_or(if on { 1. } else { 0. }, |(a, b)| {
+                    (1. - ((a + b) * 0.5 - slot.center().1).abs() / slot.h).clamp(0., 1.)
+                });
+                hole = mix(hole, selected_ink, 0.13 * active);
+            }
+            if hole != paint.palette.rail {
+                paint::fill(paint.target, slot, 15., hole, 1.);
+            }
         }
         let ink = if on {
-            paint.palette.accent
+            selected_ink
         } else {
             mix(paint.palette.muted, paint.palette.text, visual.hover)
         };
         if let Some(kind) = icons.and_then(|list| list.get(index)).copied() {
             let block = 22.0 + 4.0 + 18.0;
             let top = slot.y + (slot.h - block).max(0.0) * 0.5;
-            let icon = Rect::new(slot.x + (slot.w - 22.0) * 0.5, top, 22.0, 22.0);
-            let hole = if hot > 0.01 && !visual.disabled {
-                mix(paint.palette.rail, paint.palette.control_hover, hot)
-            } else {
-                paint.palette.rail
-            };
+            let lift = visual.hover * 2. - visual.press * 2.;
+            let icon = Rect::new(slot.x + (slot.w - 23.0) * 0.5, top - lift, 23.0, 23.0);
             paint::glyph(paint.target, kind, icon, ink, hole);
-            let label = Rect::new(slot.x, top + 26.0, slot.w, 18.0);
+            let label = Rect::new(slot.x, top + 27.0, slot.w, 18.0);
             paint::text(
                 paint.target,
                 &paint.fonts.caption_center,
@@ -340,7 +326,7 @@ pub fn navigation(paint: &mut Paint<'_>, rect: Rect, nav: &Nav<'_>) {
         if let Some(id) = ids.get(index).copied() {
             paint.hit(Some(id), slot, visual, HotKind::Click);
             if !visual.disabled {
-                paint::focus_ring(paint.target, slot, 6.0, paint.palette.accent, visual.focus);
+                paint::focus_ring(paint.target, slot, 12.0, paint.palette.accent, visual.focus);
             }
         }
     }
@@ -349,8 +335,8 @@ pub fn navigation(paint: &mut Paint<'_>, rect: Rect, nav: &Nav<'_>) {
         let a1 = a.max(b);
         let bar = if vertical {
             let x = match side {
-                MarkSide::Start => rect.x + 14.0,
-                MarkSide::End => rect.right() - 17.0,
+                MarkSide::Start => rect.x + 8.0,
+                MarkSide::End => rect.right() - 11.0,
             };
             Rect::new(x, a0, 3.0, (a1 - a0).max(2.0))
         } else {
@@ -361,7 +347,7 @@ pub fn navigation(paint: &mut Paint<'_>, rect: Rect, nav: &Nav<'_>) {
             Rect::new(a0, y, (a1 - a0).max(2.0), 3.0)
         };
         paint::clip_push(paint.target, rect.inset(4.0));
-        paint::fill(paint.target, bar, 1.5, paint.palette.accent, 1.0);
+        paint::fill(paint.target, bar, 1.5, selected_ink, 1.0);
         paint::clip_pop(paint.target);
     }
 }

@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetDC, GetDeviceCaps, InvalidateRect, MonitorFromWindow, ReleaseDC,
-    MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT, VREFRESH,
+    LOGFONTW, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT, VREFRESH,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -40,8 +40,10 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
-    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM,
+    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionFontW, ImmSetCompositionWindow, CANDIDATEFORM,
+    CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR,
+    ISC_SHOWUICOMPOSITIONWINDOW, NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -54,10 +56,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO,
     MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
 const IDLE_TIMER: usize = 1;
@@ -72,6 +74,7 @@ thread_local! {
     static PACER: RefCell<Option<FramePacer>> = const { RefCell::new(None) };
     static BEAT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static WINDOW: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static IME_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct App {
@@ -153,6 +156,16 @@ pub trait Scene {
     /// The host anchors the IME composition and candidate windows to it.
     fn ime_caret(&self) -> Option<crate::geom::Rect> {
         None
+    }
+
+    fn inline_ime(&self) -> bool {
+        false
+    }
+    fn ime_preedit(&mut self, _text: &str, _cursor: usize) -> bool {
+        false
+    }
+    fn ime_commit(&mut self, _text: &str) -> bool {
+        false
     }
 
     fn dark_caption(&self) -> bool;
@@ -739,6 +752,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
 
+    let inline_ime = matches!(
+        msg,
+        WM_IME_SETCONTEXT | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
+    ) && APP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|app| app.scene.as_ref())
+            .is_some_and(|scene| scene.inline_ime())
+    });
+    if inline_ime && msg == WM_IME_SETCONTEXT {
+        // SAFETY: preserve candidate UI while suppressing the native preedit window.
+        return unsafe {
+            DefWindowProcW(
+                hwnd,
+                msg,
+                wparam,
+                LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)),
+            )
+        };
+    }
+    if inline_ime
+        && matches!(
+            msg,
+            WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
+        )
+    {
+        handle_ime(hwnd, msg, lparam);
+        return LRESULT(0);
+    }
     if msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION {
         // Anchor the IME windows before DefWindowProcW creates or updates them.
         sync_ime_window(hwnd);
@@ -824,6 +866,27 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     // SetFocus can synchronously dispatch WM_SETFOCUS, which borrows APP for UIA.
     // Complete the native focus/capture changes before borrowing the scene.
     if msg == WM_LBUTTONDOWN {
+        // Finish cancellation against the old field before pointer input can
+        // focus a different one. IMM calls can re-enter the window procedure.
+        let inline = APP.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|app| app.scene.as_ref())
+                .is_some_and(|scene| scene.inline_ime())
+        });
+        if inline {
+            // SAFETY: this is the window's own context, released before the
+            // scene is borrowed below; CPS_CANCEL never commits pending text.
+            unsafe {
+                let context = ImmGetContext(hwnd);
+                if !context.is_invalid() {
+                    if ImmGetCompositionStringW(context, GCS_COMPSTR, None, 0) > 0 {
+                        let _cancelled = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                    }
+                    let _released = ImmReleaseContext(hwnd, context);
+                }
+            }
+        }
         // SAFETY: hwnd is this thread's live window.
         unsafe {
             let _focused = SetFocus(hwnd);
@@ -910,14 +973,90 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
 /// Places the IME composition window at the caret and the candidate list just
 /// below it. IMM32 takes client-area pixels of the window that owns the input
 /// context, so DIP scene coordinates are scaled by the render DPI here.
+fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
+    let mut committed = None;
+    let mut preview = String::new();
+    let mut cursor = 0;
+    if msg == WM_IME_COMPOSITION {
+        // SAFETY: the context belongs to this window and each buffer is sized
+        // from IMM's byte count. No APP borrow is held across native IME calls.
+        unsafe {
+            let context = ImmGetContext(hwnd);
+            if !context.is_invalid() {
+                let read = |kind| {
+                    let bytes = ImmGetCompositionStringW(context, kind, None, 0);
+                    if bytes <= 0 || bytes > 65536 {
+                        return Vec::<u16>::new();
+                    }
+                    let mut units = vec![0u16; bytes as usize / 2];
+                    let got = ImmGetCompositionStringW(
+                        context,
+                        kind,
+                        Some(units.as_mut_ptr().cast()),
+                        (units.len() * 2) as u32,
+                    );
+                    units.truncate((got.max(0) as usize / 2).min(units.len()));
+                    units
+                };
+                if lparam.0 & GCS_RESULTSTR.0 as isize != 0 {
+                    committed = Some(String::from_utf16_lossy(&read(GCS_RESULTSTR)));
+                }
+                // A result-only notification ends the current preedit. Other
+                // notifications may update only its cursor or attributes.
+                if committed.is_none() || lparam.0 & GCS_COMPSTR.0 as isize != 0 {
+                    let units = read(GCS_COMPSTR);
+                    let offset =
+                        ImmGetCompositionStringW(context, GCS_CURSORPOS, None, 0).max(0) as usize;
+                    cursor = String::from_utf16_lossy(&units[..offset.min(units.len())])
+                        .chars()
+                        .count();
+                    preview = String::from_utf16_lossy(&units);
+                }
+                let _released = ImmReleaseContext(hwnd, context);
+            }
+        }
+    }
+    APP.with(|slot| {
+        if let Some(scene) = slot
+            .borrow_mut()
+            .as_mut()
+            .and_then(|app| app.scene.as_mut())
+        {
+            if let Some(text) = committed {
+                scene.ime_commit(&text);
+            }
+            scene.ime_preedit(&preview, cursor);
+        }
+    });
+    sync_ime_window(hwnd);
+    IME_DIRTY.with(|dirty| dirty.set(true));
+    invalidate(hwnd);
+}
+
 fn sync_ime_window(hwnd: HWND) {
     let found = APP.with(|slot| {
         let guard = slot.borrow();
         let app = guard.as_ref()?;
         let caret = app.scene.as_ref()?.ime_caret()?;
-        Some((caret, app.render_dpi))
+        let mut font = LOGFONTW::default();
+        let body = &app.fonts.body;
+        // SAFETY: the text format belongs to the live app; the fixed buffer
+        // includes space for the terminating NUL required by both APIs.
+        unsafe {
+            font.lfHeight = -physical(body.GetFontSize(), app.render_dpi).max(1);
+            font.lfWeight = body.GetFontWeight().0;
+            if body.GetFontFamilyName(&mut font.lfFaceName).is_err() {
+                return None;
+            }
+        }
+        Some((
+            caret,
+            app.render_dpi,
+            font,
+            app.scene.as_ref()?.inline_ime(),
+        ))
     });
-    let Some((caret, dpi)) = found else {
+    let Some((caret, dpi, font, inline)) = found else {
         return;
     };
     let x = physical(caret.x, dpi);
@@ -931,17 +1070,26 @@ fn sync_ime_window(hwnd: HWND) {
         if himc.is_invalid() {
             return;
         }
-        let composition = COMPOSITIONFORM {
-            dwStyle: CFS_POINT,
-            ptCurrentPos: POINT { x, y: top },
-            rcArea: RECT::default(),
-        };
-        let _composition = ImmSetCompositionWindow(himc, &composition);
+        if !inline {
+            // Native preedit is only used by scenes without inline composition.
+            let _font = ImmSetCompositionFontW(himc, &font);
+            let composition = COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: POINT { x, y: top },
+                rcArea: RECT::default(),
+            };
+            let _composition = ImmSetCompositionWindow(himc, &composition);
+        }
         let candidate = CANDIDATEFORM {
             dwIndex: 0,
-            dwStyle: CFS_CANDIDATEPOS,
+            dwStyle: CFS_EXCLUDE,
             ptCurrentPos: POINT { x, y: below },
-            rcArea: RECT::default(),
+            rcArea: RECT {
+                left: x,
+                top,
+                right: x + physical(caret.w, dpi).max(1),
+                bottom: below,
+            },
         };
         let _candidate = ImmSetCandidateWindow(himc, &candidate);
         let _released = ImmReleaseContext(hwnd, himc);
@@ -1100,6 +1248,9 @@ fn paint_window(hwnd: HWND) {
     if !hdc.is_invalid() {
         // SAFETY: ps was filled by BeginPaint for this exact WM_PAINT.
         let _ended = unsafe { EndPaint(hwnd, &ps) };
+    }
+    if IME_DIRTY.with(|dirty| dirty.replace(false)) {
+        sync_ime_window(hwnd);
     }
 }
 
