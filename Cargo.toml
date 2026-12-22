@@ -7,6 +7,19 @@ license = "MIT"
 publish = false
 description = "Ningora — Windows D2D/DirectWrite immediate-mode Fluent UI component library."
 
+[features]
+default = ["text-area", "dialog"]
+text-area = []
+dialog = []
+
+[[example]]
+name = "checklist"
+required-features = ["dialog"]
+
+[[example]]
+name = "effects"
+required-features = ["text-area", "dialog"]
+
 [[bin]]
 name = "ningora-gallery"
 path = "src/bin/ningora-gallery/main.rs"

@@ -5,6 +5,10 @@ use std::time::Duration;
 
 /// A two-button modal. Each action can emit one application message.
 pub struct Dialog<M> {
+    // Keep Command<M> and the shared event loop well-typed, but make the
+    // dialog payload impossible to construct without the feature.
+    #[cfg(not(feature = "dialog"))]
+    _unavailable: std::convert::Infallible,
     pub(super) title: String,
     pub(super) description: String,
     pub(super) confirm: (String, Option<M>),
@@ -12,6 +16,7 @@ pub struct Dialog<M> {
     pub(super) danger: bool,
 }
 
+#[cfg(feature = "dialog")]
 impl<M> Dialog<M> {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -51,6 +56,7 @@ pub(super) enum Command<M> {
     Focus(String),
     Scroll(String),
     Toast(String, Duration),
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     Dialog(Dialog<M>),
 }
 
@@ -103,6 +109,8 @@ impl<M> Context<M> {
     pub fn toast_for(&mut self, text: impl Into<String>, duration: Duration) {
         self.commands.push(Command::Toast(text.into(), duration));
     }
+    /// Show a modal confirmation (requires the default `dialog` feature).
+    #[cfg(feature = "dialog")]
     pub fn dialog(&mut self, dialog: Dialog<M>) {
         self.commands.push(Command::Dialog(dialog));
     }

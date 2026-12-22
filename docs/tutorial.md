@@ -109,7 +109,7 @@ fn main() -> ningora::Result<()> {
 
 ## 3. 用弹窗确认操作，用虚拟时间检查提示
 
-弹窗打开后，测试只能定位弹窗内的节点。确认和取消按钮的 key 分别是 `confirm` 和 `cancel`。危险操作默认聚焦取消按钮。按 Esc 或点击取消后，原页面重新接收输入。
+本节使用默认启用的 `dialog` feature。弹窗打开后，测试只能定位弹窗内的节点。确认和取消按钮的 key 分别是 `confirm` 和 `cancel`。危险操作默认聚焦取消按钮。按 Esc 或点击取消后，原页面重新接收输入。
 
 ```rust
 use ningora::prelude::*;
@@ -119,6 +119,9 @@ use std::time::Duration;
 #[derive(Clone)]
 enum Msg { Ask, Clear }
 
+# #[cfg(not(feature = "dialog"))]
+# fn main() {}
+# #[cfg(feature = "dialog")]
 fn main() -> ningora::Result<()> {
     let mut app = App::new("清单", 3)
         .view(|_| View::button("清除", Msg::Ask).key("clear"))

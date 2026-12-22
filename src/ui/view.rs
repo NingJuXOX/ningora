@@ -66,6 +66,7 @@ pub(crate) enum NodeKind<M> {
         filter: TextFilter,
         on_change: Option<Rc<dyn Fn(String) -> M>>,
     },
+    #[cfg(feature = "text-area")]
     TextArea {
         value: String,
         placeholder: String,
@@ -278,8 +279,10 @@ impl<M> View<M> {
         )
     }
 
+    #[cfg(feature = "text-area")]
     /// Multiline editable text backed by the library's shared `TextEdit`
     /// state machine: caret, selection, clipboard and its own scrolling.
+    /// Requires the default `text-area` feature.
     pub fn text_area(
         value: impl Into<String>,
         placeholder: impl Into<String>,
@@ -529,6 +532,7 @@ impl<M> LayoutElement for View<M> {
             NodeKind::Progress(None) => Some(Size2::new(24.0, 24.0)),
             NodeKind::Slider { .. } => Some(Size2::new(180.0, 26.0)),
             NodeKind::TextInput { .. } => Some(Size2::new(140.0, 34.0)),
+            #[cfg(feature = "text-area")]
             NodeKind::TextArea { .. } => Some(Size2::new(320.0, 140.0)),
             NodeKind::Swatch { .. } => Some(Size2::new(28.0, 28.0)),
             NodeKind::Custom { .. } if self.children.is_empty() => Some(Size2::new(0.0, 0.0)),

@@ -1,0 +1,7 @@
+# Opt in from the consuming workspace with cargo build --release --config PATH.
+# Keep the application's panic policy and feature set.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

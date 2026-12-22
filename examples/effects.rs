@@ -97,3 +97,29 @@ fn main() -> ningora::Result<()> {
         .update_with(Editor::update)
         .run()
 }
+
+#[test]
+fn ime_and_modal_restore_the_editor() -> ningora::Result<()> {
+    use std::time::Duration;
+
+    let mut app = App::new("Effects", Editor::default())
+        .view_with(Editor::view)
+        .update_with(Editor::update)
+        .test();
+    app.focus("editor")?;
+    assert!(app.ime_preedit("wen", 3));
+    assert!(app.state().text.is_empty());
+    assert!(app.ime_commit("文本"));
+    app.send(Msg::AskClear);
+    assert_eq!(app.focused(), Some("cancel"));
+    app.click("cancel")?;
+    app.settle(Duration::from_secs(1))?;
+    assert_eq!(app.state().text, "文本");
+    app.send(Msg::AskClear);
+    app.click("confirm")?;
+    app.settle(Duration::from_secs(1))?;
+    assert!(app.state().text.is_empty());
+    assert_eq!(app.focused(), Some("editor"));
+    assert_eq!(app.node("ningora.toast")?.name, "文本已清空");
+    Ok(())
+}

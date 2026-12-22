@@ -75,6 +75,7 @@ impl TextEdit {
         self.selection
     }
 
+    #[cfg(feature = "text-area")]
     /// Build a disposable composition view; the committed selection, caret and
     /// scroll remain intact so cancellation never edits the underlying text.
     pub(crate) fn preedit_preview(
@@ -95,6 +96,7 @@ impl TextEdit {
         (text, preview, start..end)
     }
 
+    #[cfg(feature = "text-area")]
     pub(crate) fn set_bounds(&mut self, bounds: Rect) {
         self.bounds = bounds;
     }
@@ -461,6 +463,7 @@ pub fn text_area(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "text-area")]
     #[test]
     fn multiline_preedit_preserves_committed_selection_and_cursor() {
         let text = "第一行\n🦀中文末尾";

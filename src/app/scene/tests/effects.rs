@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "dialog")]
 use crate::ui::AccessibilityRole;
 use std::time::Duration;
 
@@ -120,6 +121,7 @@ fn context_commands_are_deferred_and_target_the_next_view() {
     assert!(scene.window.close && scene.window.minimize);
 }
 
+#[cfg(feature = "dialog")]
 #[test]
 fn modal_blocks_background_and_restores_the_edit_after_escape() -> Result<(), &'static str> {
     let app = App::new("Modal", Vec::new())
@@ -193,6 +195,7 @@ fn modal_blocks_background_and_restores_the_edit_after_escape() -> Result<(), &'
     Ok(())
 }
 
+#[cfg(feature = "dialog")]
 #[test]
 fn modal_actions_are_single_shot_and_toast_waits_for_dismissal() -> Result<(), &'static str> {
     let app = App::new("Confirm", 0)

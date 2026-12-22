@@ -74,6 +74,7 @@ fn keys_clipboard_ime_and_instance_isolation() -> ningora::Result<()> {
     }
     let mut first = editor();
     let mut second = editor();
+    assert_eq!(first.node("note")?.role, AccessibilityRole::TextInput);
     first.type_text("note", "宁")?;
     assert!(first.ime_preedit("hao", 3));
     assert_eq!(first.state(), "宁");
@@ -93,6 +94,7 @@ fn keys_clipboard_ime_and_instance_isolation() -> ningora::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "text-area")]
 #[test]
 fn multiline_editor_pastes_and_copies_with_a_private_clipboard() -> ningora::Result<()> {
     let mut app = TestApp::new(
@@ -177,6 +179,7 @@ fn pointer_slider_resize_and_inspector_share_the_runtime() -> ningora::Result<()
     Ok(())
 }
 
+#[cfg(feature = "dialog")]
 #[test]
 fn virtual_clock_controls_successive_toasts_and_modal_transitions() -> ningora::Result<()> {
     let mut app = App::new("Dialog", 0)

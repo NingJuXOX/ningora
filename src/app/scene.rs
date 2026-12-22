@@ -68,6 +68,24 @@ where
         }
     }
 
+    // Keep all event routing shared. A constant None also eliminates the
+    // second Ui<Choice> instantiation when the application has no dialogs.
+    fn modal(&self) -> Option<&Modal<M>> {
+        if cfg!(feature = "dialog") {
+            self.modal.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn modal_mut(&mut self) -> Option<&mut Modal<M>> {
+        if cfg!(feature = "dialog") {
+            self.modal.as_mut()
+        } else {
+            None
+        }
+    }
+
     fn update(&mut self, msg: M) {
         (self.app.update)(&mut self.app.state, msg, &mut self.ctx);
         for command in self.ctx.commands.drain(..) {
@@ -100,7 +118,7 @@ where
     }
 
     fn dispatch(&mut self, handled: bool) -> bool {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if let Some(event) = modal.ui.take_events().into_iter().next() {
                 if let Some(msg) = modal.finish(event.message) {
                     self.update(msg);
@@ -131,14 +149,14 @@ where
         changed |= self.ui.tick(now, dt);
         changed |= self.animation.tick(now, dt);
         changed |= self.tracks.tick(now, dt);
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             changed |= modal.tick(now, dt);
             if modal.finished() {
                 self.modal = None;
                 changed = true;
             }
         }
-        if self.modal.is_none() {
+        if self.modal().is_none() {
             if let Some(toast) = &mut self.toast {
                 changed |= toast.tick(now, dt);
                 if toast.finished() {
@@ -174,7 +192,7 @@ where
         elapsed: std::time::Duration,
     ) -> crate::debug::DebugSnapshot<'_> {
         let nodes = self.accessibility();
-        let (hovered, overlay) = if let Some(modal) = &self.modal {
+        let (hovered, overlay) = if let Some(modal) = self.modal() {
             (modal.ui.hovered(), modal.active_count())
         } else {
             (
@@ -199,7 +217,7 @@ where
     fn prepare_headless(&mut self, viewport: Size2, meter: &dyn crate::ui::TextMeasure) {
         let page = self.page(viewport);
         self.ui.prepare_scrolled(&page, viewport, meter);
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             modal.prepare(viewport, meter);
         } else if let Some(status) = self.toast.as_ref().and_then(|t| t.status(viewport)) {
             self.ui.accessibility.push(status);
@@ -246,7 +264,7 @@ where
     fn idle(&mut self) -> bool {
         let changed = self.receive();
         changed
-            || (self.modal.is_none()
+            || (self.modal().is_none()
                 && self
                     .toast
                     .as_mut()
@@ -275,22 +293,22 @@ where
         self.ui.wants_frames()
             || self.animation.moving()
             || self.tracks.moving()
-            || self.modal.as_ref().map_or_else(
+            || self.modal().map_or_else(
                 || self.toast.as_ref().is_some_and(Toast::moving),
                 Modal::moving,
             )
     }
     fn hand_cursor(&self) -> bool {
-        if let Some(modal) = &self.modal {
+        if let Some(modal) = self.modal() {
             return !modal.closing && modal.ui.hovered_interactive();
         }
         self.ui.hovered_interactive() && !self.ui.hovered_text()
     }
     fn text_cursor(&self) -> bool {
-        self.modal.is_none() && self.ui.hovered_text()
+        self.modal().is_none() && self.ui.hovered_text()
     }
     fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if modal.closing {
                 return false;
             }
@@ -303,14 +321,14 @@ where
         self.dispatch(before != self.ui.hovered() || self.ui.has_text_focus())
     }
     fn pointer_leave(&mut self) {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             modal.ui.pointer_leave();
         } else {
             self.ui.pointer_leave();
         }
     }
     fn pointer_down(&mut self, x: f32, y: f32) -> bool {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if !modal.closing {
                 modal.ui.pointer_down(x, y);
             }
@@ -320,7 +338,7 @@ where
         self.dispatch(true)
     }
     fn pointer_up(&mut self, x: f32, y: f32) -> bool {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if !modal.closing {
                 modal.ui.pointer_up(x, y);
             }
@@ -330,7 +348,7 @@ where
         self.dispatch(true)
     }
     fn wheel(&mut self, delta: i32) {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             modal.ui.wheel(delta, 48.0);
         } else {
             self.ui.wheel(delta, 48.0);
@@ -344,7 +362,7 @@ where
             self.inspector = !self.inspector;
             return true;
         }
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if modal.closing {
                 return true;
             }
@@ -365,39 +383,39 @@ where
         self.dispatch(handled)
     }
     fn insert_char(&mut self, ch: char) -> bool {
-        if self.modal.is_some() {
+        if self.modal().is_some() {
             return true;
         }
         let handled = self.ui.insert_char(ch);
         self.dispatch(handled)
     }
     fn ime_caret(&self) -> Option<Rect> {
-        if self.modal.is_some() {
+        if self.modal().is_some() {
             return None;
         }
         self.ui.text_caret()
     }
     fn inline_ime(&self) -> bool {
-        self.modal.is_none() && self.ui.inline_ime()
+        self.modal().is_none() && self.ui.inline_ime()
     }
     fn ime_preedit(&mut self, text: &str, cursor: usize) -> bool {
-        self.modal.is_none() && self.ui.ime_preedit(text, cursor)
+        self.modal().is_none() && self.ui.ime_preedit(text, cursor)
     }
     fn ime_commit(&mut self, text: &str) -> bool {
-        if self.modal.is_some() {
+        if self.modal().is_some() {
             return false;
         }
         let handled = self.ui.ime_commit(text);
         self.dispatch(handled)
     }
     fn accessibility(&self) -> &[AccessibilityNode] {
-        if let Some(modal) = &self.modal {
+        if let Some(modal) = self.modal() {
             return modal.ui.accessibility();
         }
         self.ui.accessibility()
     }
     fn accessibility_action(&mut self, node: u64, action: &AccessibilityAction) -> bool {
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             if modal.closing {
                 return false;
             }
@@ -415,7 +433,7 @@ where
         let view = self.page(viewport);
         self.ui
             .paint_scrolled_at(&view, target, fonts, palette, viewport, 0.0, 0.0);
-        if let Some(modal) = &mut self.modal {
+        if let Some(modal) = self.modal_mut() {
             modal.paint(target, fonts, palette, viewport);
         } else if let Some(toast) = &self.toast {
             if let Some(status) = toast.paint(target, fonts, palette, viewport) {

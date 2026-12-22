@@ -15,6 +15,7 @@ use crate::anim::{
 use crate::geom::Rect;
 use crate::interact::Visual;
 use crate::paint::{self, Fonts};
+#[cfg(feature = "text-area")]
 use crate::text_edit::{self, TextEdit};
 use crate::theme::Palette;
 use crate::widgets;
@@ -105,6 +106,7 @@ enum HitKind {
     Toggle,
     Slider,
     TextInput,
+    #[cfg(feature = "text-area")]
     TextArea,
 }
 
@@ -131,6 +133,7 @@ enum ControlKind<M> {
         filter: TextFilter,
         on_change: Rc<dyn Fn(String) -> M>,
     },
+    #[cfg(feature = "text-area")]
     TextArea {
         value: String,
         on_change: Rc<dyn Fn(String) -> M>,
@@ -227,6 +230,7 @@ pub struct Ui<M> {
     prepared_at: Option<Instant>,
     events: Vec<UiEvent<M>>,
     text_cursors: HashMap<NodeId, TextCursor>,
+    #[cfg(feature = "text-area")]
     text_edits: HashMap<NodeId, TextEdit>,
     scroll_y: f32,
     scroll_max: f32,
@@ -258,6 +262,7 @@ impl<M> Ui<M> {
             prepared_at: None,
             events: Vec::new(),
             text_cursors: HashMap::new(),
+            #[cfg(feature = "text-area")]
             text_edits: HashMap::new(),
             scroll_y: 0.0,
             scroll_max: 0.0,
@@ -333,7 +338,12 @@ impl<M> Ui<M> {
     pub fn hovered_text(&self) -> bool {
         self.hovered
             .and_then(|id| self.hit_of(id))
-            .is_some_and(|hit| matches!(hit.kind, HitKind::TextInput | HitKind::TextArea))
+            .is_some_and(|hit| match hit.kind {
+                HitKind::TextInput => true,
+                #[cfg(feature = "text-area")]
+                HitKind::TextArea => true,
+                _ => false,
+            })
     }
     pub fn wants_frames(&self) -> bool {
         self.spinner_visible
@@ -363,16 +373,17 @@ impl<M> Ui<M> {
     }
 
     pub fn has_text_focus(&self) -> bool {
-        self.focus.is_some_and(|id| {
-            matches!(
-                self.controls.get(&id),
-                Some(ControlEntry {
-                    kind: ControlKind::TextInput { .. } | ControlKind::TextArea { .. },
-                    disabled: false,
-                    ..
-                })
-            )
-        })
+        self.focus
+            .and_then(|id| self.controls.get(&id))
+            .is_some_and(|entry| {
+                !entry.disabled
+                    && match entry.kind {
+                        ControlKind::TextInput { .. } => true,
+                        #[cfg(feature = "text-area")]
+                        ControlKind::TextArea { .. } => true,
+                        _ => false,
+                    }
+            })
     }
 
     /// Vertical page scroll in DIP from the most recent scrolled layout.
@@ -387,6 +398,7 @@ impl<M> Ui<M> {
     /// Scroll a page by whole wheel notches. Positive `delta` is wheel-up.
     /// Returns true when the page has overflow, even at a scroll boundary.
     pub fn wheel(&mut self, delta: i32, step: f32) -> bool {
+        #[cfg(feature = "text-area")]
         if let Some(hit) = self.hit_at_point(self.pointer.0, self.pointer.1) {
             if hit.kind == HitKind::TextArea {
                 let value = self.area_value(hit.id);
@@ -568,6 +580,7 @@ impl<M> Ui<M> {
                 cursor.selected_all = false;
             }
             self.set_channel(old, CH_FOCUS, 0.0, FOCUS);
+            #[cfg(feature = "text-area")]
             if self
                 .controls
                 .get(&old)
@@ -616,29 +629,12 @@ impl<M> Ui<M> {
                 self.emit_slider_position(hit, x, false);
             }
         }
-        if self.pressed.is_some_and(|id| {
-            matches!(
-                self.controls.get(&id),
-                Some(ControlEntry {
-                    kind: ControlKind::TextInput { .. },
-                    ..
-                })
-            )
-        }) {
-            if let Some(pressed) = self.pressed {
-                self.place_text_caret(pressed, x);
-            }
-        } else if self.pressed.is_some_and(|id| {
-            matches!(
-                self.controls.get(&id),
-                Some(ControlEntry {
-                    kind: ControlKind::TextArea { .. },
-                    ..
-                })
-            )
-        }) {
-            if let Some(pressed) = self.pressed {
-                self.move_area_pointer(pressed, x, y, true);
+        if let Some(id) = self.pressed {
+            match self.controls.get(&id).map(|entry| &entry.kind) {
+                Some(ControlKind::TextInput { .. }) => self.place_text_caret(id, x),
+                #[cfg(feature = "text-area")]
+                Some(ControlKind::TextArea { .. }) => self.move_area_pointer(id, x, y, true),
+                _ => {}
             }
         }
     }
@@ -663,7 +659,9 @@ impl<M> Ui<M> {
             self.emit_slider_position(hit, x, true);
         } else if hit.kind == HitKind::TextInput {
             self.place_text_caret(hit.id, x);
-        } else if hit.kind == HitKind::TextArea {
+        }
+        #[cfg(feature = "text-area")]
+        if hit.kind == HitKind::TextArea {
             self.move_area_pointer(hit.id, x, y, false);
         }
     }
@@ -690,6 +688,7 @@ impl<M> Ui<M> {
         );
     }
 
+    #[cfg(feature = "text-area")]
     fn move_area_pointer(&mut self, id: NodeId, x: f32, y: f32, dragging: bool) {
         let Some(value) = self.area_value(id) else {
             return;
@@ -805,6 +804,7 @@ impl<M> Ui<M> {
             let live: HashSet<_> = self.known_controls.iter().map(|id| id.anim_id()).collect();
             self.anim.retain_controls(|id| live.contains(&id));
         }
+        #[cfg(feature = "text-area")]
         self.text_edits.retain(|id, _| {
             self.controls
                 .get(id)
@@ -898,6 +898,7 @@ impl<M> Ui<M> {
                     HitKind::TextInput,
                 ))
             }
+            #[cfg(feature = "text-area")]
             NodeKind::TextArea {
                 value,
                 on_change: Some(callback),
@@ -1076,6 +1077,7 @@ impl<M> Ui<M> {
                 });
                 enabled = !view.disabled && on_change.is_some();
             }
+            #[cfg(feature = "text-area")]
             NodeKind::TextArea {
                 value: model,
                 placeholder,
@@ -1481,6 +1483,7 @@ impl<M> Ui<M> {
                         Some(Rect::new(x, rect.y + 8.0, 1.5, (rect.h - 16.0).max(8.0)));
                 }
             }
+            #[cfg(feature = "text-area")]
             NodeKind::TextArea {
                 value,
                 placeholder,
@@ -1596,6 +1599,7 @@ impl<M> Ui<M> {
         self.prepare_scrolled(view, viewport, meter)
     }
 
+    #[cfg(feature = "text-area")]
     fn area_value(&self, id: NodeId) -> Option<String> {
         match &self.controls.get(&id)?.kind {
             ControlKind::TextArea { value, .. } => Some(value.clone()),
@@ -1614,9 +1618,9 @@ impl<M: Clone> Ui<M> {
         }
         let action = match &entry.kind {
             ControlKind::Button { action } | ControlKind::Toggle { action } => action.clone(),
-            ControlKind::Slider { .. }
-            | ControlKind::TextInput { .. }
-            | ControlKind::TextArea { .. } => None,
+            ControlKind::Slider { .. } | ControlKind::TextInput { .. } => None,
+            #[cfg(feature = "text-area")]
+            ControlKind::TextArea { .. } => None,
         };
         let Some(action) = action else {
             return;
@@ -1700,8 +1704,9 @@ impl<M: Clone> Ui<M> {
         let (stored, on_change) = match &mut entry.kind {
             ControlKind::TextInput {
                 value, on_change, ..
-            }
-            | ControlKind::TextArea { value, on_change } => (value, on_change),
+            } => (value, on_change),
+            #[cfg(feature = "text-area")]
+            ControlKind::TextArea { value, on_change } => (value, on_change),
             _ => return,
         };
         *stored = value.clone();
@@ -1777,6 +1782,7 @@ impl<M: Clone> Ui<M> {
             .map(|entry| (&entry.kind, entry.disabled))
         {
             Some((ControlKind::TextInput { filter, .. }, false)) => *filter,
+            #[cfg(feature = "text-area")]
             Some((ControlKind::TextArea { .. }, false)) => {
                 let Some(mut value) = self.area_value(id) else {
                     return true;
@@ -1800,15 +1806,7 @@ impl<M: Clone> Ui<M> {
 
     /// Editable fields render transient IME text without changing the model.
     pub fn inline_ime(&self) -> bool {
-        self.focus
-            .and_then(|id| self.controls.get(&id))
-            .is_some_and(|entry| {
-                !entry.disabled
-                    && matches!(
-                        entry.kind,
-                        ControlKind::TextInput { .. } | ControlKind::TextArea { .. }
-                    )
-            })
+        self.has_text_focus()
     }
 
     pub fn ime_preedit(&mut self, text: &str, cursor: usize) -> bool {
@@ -1823,6 +1821,7 @@ impl<M: Clone> Ui<M> {
         self.preedit = None;
         if self.inline_ime() {
             if let Some(id) = self.focus {
+                #[cfg(feature = "text-area")]
                 if let Some(mut value) = self.area_value(id) {
                     if let Some(edit) = self.text_edits.get_mut(&id) {
                         let before = value.clone();
@@ -1831,15 +1830,16 @@ impl<M: Clone> Ui<M> {
                             self.emit_text_change(id, value);
                         }
                     }
-                } else {
-                    self.insert_text(id, text);
+                    return true;
                 }
+                self.insert_text(id, text);
             }
         }
         true
     }
 
     fn edit_text_key(&mut self, id: NodeId, vk: u16, _shift: bool, ctrl: bool) -> bool {
+        #[cfg(feature = "text-area")]
         if matches!(
             self.controls.get(&id),
             Some(ControlEntry {
@@ -2034,7 +2034,9 @@ impl<M: Clone> Ui<M> {
                 ControlKind::Slider { value, .. } if vk == RIGHT || vk == UP => {
                     Decision::Slide(value + if shift { 0.1 } else { 0.05 })
                 }
-                ControlKind::TextInput { .. } | ControlKind::TextArea { .. } => Decision::None,
+                ControlKind::TextInput { .. } => Decision::None,
+                #[cfg(feature = "text-area")]
+                ControlKind::TextArea { .. } => Decision::None,
                 _ => Decision::None,
             },
             _ => Decision::None,
@@ -2128,6 +2130,7 @@ impl<M: Clone> Ui<M> {
                     self.set_text_value(id, value, caret);
                     true
                 }
+                #[cfg(feature = "text-area")]
                 Some(ControlEntry {
                     kind: ControlKind::TextArea { .. },
                     disabled: false,
@@ -2219,6 +2222,7 @@ mod tests {
         assert!(!ui.inline_ime());
     }
 
+    #[cfg(feature = "text-area")]
     #[test]
     fn multiline_ime_commits_once_and_filtered_fields_keep_their_rules() {
         let view = View::text_area("{\n  \"名称\": \"鼠标\"\n}", "protocol", Msg::Text)
@@ -2613,6 +2617,7 @@ mod tests {
         assert!(previous.bottom() <= viewport.height);
     }
 
+    #[cfg(feature = "text-area")]
     #[test]
     fn accessibility_snapshot_reports_roles_names_states_and_values() {
         let view = View::<Msg>::column()
@@ -2924,6 +2929,7 @@ mod tests {
         assert!(!ui.wheel(-1, 48.0));
     }
 
+    #[cfg(feature = "text-area")]
     #[test]
     fn multiline_text_area_edits_selection_and_reports_whole_values() {
         let mut view = View::<Msg>::column().padding(10.0).child(
@@ -2966,6 +2972,7 @@ mod tests {
         assert!(!ui.insert_char('9'));
     }
 
+    #[cfg(feature = "text-area")]
     #[test]
     fn accessibility_actions_share_controls_events_and_reject_invalid_requests() {
         use crate::ui::{AccessibilityAction as Action, AccessibilityRole as Role};

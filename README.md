@@ -40,6 +40,18 @@ fn main() -> ningora::Result<()> {
 
 完整示例见 [计数器](examples/counter.rs) 和 [设置页](examples/settings.rs)。`App` 通过共享的 `frame::run_scene` 管理窗口、输入、无障碍和动画节拍，`.run()` 在当前线程运行至窗口关闭。需要直接处理原生窗口消息或自行组织多个绘制区域时可实现 `Scene`。
 
+## 减小 Release 体积
+
+在 ningora 目录运行 `cargo build --release --example counter --config tools/compact.toml` 可试用体积优化配置。其他项目可从自己的工作区根目录传入该配置文件的路径，已有 Release 设置不必重复添加。此配置保留无障碍支持和应用的 panic 策略。详见[三种发布配置、迁移方法与体积检查](docs/size-guide.md)。
+
+默认启用 `text-area`（`View::text_area` 多行编辑）和 `dialog`（`Context::dialog` 确认弹窗）。只用单行输入的应用可以按需选择。比如需要弹窗的清单应用可以这样依赖本地库。
+
+```toml
+ningora = { path = "../ningora", default-features = false, features = ["dialog"] }
+```
+
+两项都不用时省略 `features`，保留 `default-features = false`。单行输入、IME、Windows UIA、动画和 Toast 不受这两个开关影响。已有依赖若写了 `default-features = false`，升级时要显式加回用到的功能。详见[功能组合与 EXE 实测](docs/size-features.md)。
+
 ## 调试与无窗口测试
 
 将构建器末尾的 `.run()` 换成 `.test()`，即可得到 `TestApp`。它复用应用的视图、消息处理、布局和输入逻辑。要让示例和测试共用同一个构建函数，可用 `.boxed()` 返回 `BoxedApp<State, Msg>`。参见[清单应用及其测试](examples/checklist.rs)。

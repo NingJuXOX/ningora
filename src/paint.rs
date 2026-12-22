@@ -831,6 +831,7 @@ pub(crate) fn area_selection(
     area_range(target, value, inner, scroll, selection, color, false);
 }
 
+#[cfg(feature = "text-area")]
 pub(crate) fn area_underline(
     target: &ID2D1HwndRenderTarget,
     value: &str,
