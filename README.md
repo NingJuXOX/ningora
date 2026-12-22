@@ -1,14 +1,152 @@
 <h1 align="center">Ningora</h1>
 
-Windows 上的 Fluent 风格 UI 组件库：直接画在 Direct2D/DirectWrite 上，使用 `windows` 和 AccessKit，Rust 2021。底层保留即时绘制 API；新增实验性的 `ningora::ui` 声明式层，用每帧重建的 `View` 描述界面，由 `Ui` 负责弹性布局、焦点、命中、动画和事件。
+Windows 上的 Fluent 风格 UI 组件库，使用 Rust 2021、Direct2D、DirectWrite 和 AccessKit。单窗口应用用 `App` 管理窗口、输入、DPI 和动画调度，用 `View` 描述界面。也可以直接使用底层的 `Scene` 和即时绘制 API。
+
+[入门教程](docs/tutorial.md) · [完整清单应用](examples/checklist.rs) · [无窗口测试用例](tests/headless.rs)
 
 <p align="center"><img src="assets/gallery.png" alt="ningora 展示页"></p>
 
 上图为 `ningora-gallery` 展示页：顶栏主题切换与主题色、DPI 芯片、组件的五态并排（默认/悬停/按下/禁用/焦点）。
 
+## 快速开始
+
+单窗口应用可以直接使用 `App`。当前开发版可通过本地依赖 `ningora = { path = "../ningora" }` 接入。应用只需提供初始状态、视图和消息处理函数。
+
+```rust
+use ningora::prelude::*;
+
+fn main() -> ningora::Result<()> {
+    App::new("计数器", 0)
+        .size(400, 280)
+        .view(|count| {
+            col![
+                View::title(format!("计数：{count}")),
+                row![View::button("减一", -1), View::primary_button("加一", 1)].gap(10.0),
+            ]
+            .padding(24.0)
+            .gap(16.0)
+        })
+        .update(|count, delta: i32| *count += delta)
+        .run()
+}
+```
+
+- `view(&State) -> View<Msg>` 在绘制时调用。动画期间也会重建视图，耗时工作请放到界面线程之外。动态列表的控件应设置稳定的 `.key(...)`。
+- `update(&mut State, Msg)` 按输入顺序接收消息，`Msg` 需实现 `Clone`。开关、滑块和输入框由应用保存值。输入法预编辑期间只更新显示，提交后再发送新值。
+- `.size(w, h)` 指初始客户区，默认 800 × 600 DIP。`.min_size(w, h)` 指含标题栏和边框的窗口下限，默认 240 × 160 DIP。坐标和尺寸由宿主按当前 DPI 换算。
+- `.theme(ThemeMode::System)` 默认跟随系统，也可选 `Light` 或 `Dark`。`.accent([27, 107, 74])` 设置 RGB 主题色。Windows 高对比度配色优先。
+- `prelude::*` 提供 `row!` 和 `col!`。Rust 自带 `column!`，需要完整名称时可写 `ningora::column![...]` 或显式 `use ningora::column;`。
+- `View::spacer()` 填充剩余空间，`View::space(16.0)` 留出固定间距，`View::center(content)` 双轴居中，`View::card(content)` 添加主题卡片。根容器保持自动高度时至少填满窗口，内容超出时整页纵向滚动，Tab 焦点自动滚入视口。
+
+完整示例见 [计数器](examples/counter.rs) 和 [设置页](examples/settings.rs)。`App` 通过共享的 `frame::run_scene` 管理窗口、输入、无障碍和动画节拍，`.run()` 在当前线程运行至窗口关闭。需要直接处理原生窗口消息或自行组织多个绘制区域时可实现 `Scene`。
+
+## 调试与无窗口测试
+
+将构建器末尾的 `.run()` 换成 `.test()`，即可得到 `TestApp`。它复用应用的视图、消息处理、布局和输入逻辑。要让示例和测试共用同一个构建函数，可用 `.boxed()` 返回 `BoxedApp<State, Msg>`。参见[清单应用及其测试](examples/checklist.rs)。
+
+- 用 `click("add")`、`type_text("draft", "新任务")` 和 `press(Key::Enter)` 模拟输入。按 key 定位时只查询当前活动的语义树，打开 Dialog 后背景控件不可操作。
+- 用 `resize_pixels(600, 300, 144)` 模拟 400 × 200 DIP 的客户区。用 `node(key)` 检查控件，用 `snapshot()` 查看布局、焦点、动画和重复 key、溢出、缺失无障碍名称等问题。
+- 用 `advance` 推进虚拟时间，或用 `settle` 等到动画停止。后台线程仍按真实时间运行，用 `wait_for` 限时等待结果。
+- 测试驱动使用独立的内存剪贴板和估算字体尺寸，不创建窗口。可用 `set_meter` 替换文字测量器。自定义绘制、系统输入和真实像素效果不在测试范围内。
+- 在窗口应用中，`.debug(true)` 开启布局检查层，按 F2 切换。检查层显示节点边界、悬停或焦点控件、DPI、活动动画数和提交前耗时。清单示例通过 `--debug-ui` 参数开启。
+
+在库目录运行以下无窗口检查。
+
+```sh
+cargo test --test headless
+cargo test --examples
+cargo test --doc
+```
+
+## 应用命令、后台任务与动画
+
+普通页面可以继续用 `view` 和 `update`。需要应用命令时换用 `update_with`，需要动画值时换用 `view_with`。两者可以独立使用。参见 [文本统计示例](examples/effects.rs)。
+
+```rust
+use ningora::prelude::*;
+
+#[derive(Clone)]
+enum Msg { Toggle, Ask, Clear }
+
+fn main() -> ningora::Result<()> {
+    App::new("详情", false)
+        .view_with(|shown, ctx| {
+            let goal = if *shown { 1.0 } else { 0.0 };
+            let t = ctx.animate("details", goal, Motion::ease_out(200));
+            col![
+                View::button("显示或隐藏", Msg::Toggle),
+                View::button("清空", Msg::Ask),
+                View::text("详情内容").opacity(t).translate_y(8.0 * (1.0 - t)),
+            ].gap(12.0).padding(24.0)
+        })
+        .update_with(|shown, msg, ctx| match msg {
+            Msg::Toggle => *shown = !*shown,
+            Msg::Ask => ctx.dialog(Dialog::new("清空详情？")
+                .description("清空后将隐藏详情。")
+                .confirm("清空", Msg::Clear).danger()),
+            Msg::Clear => {
+                *shown = false;
+                ctx.toast("已清空");
+            }
+        })
+        .run()
+}
+```
+
+### Context 与消息
+
+- `ctx.set_title(title)`、`ctx.minimize()`、`ctx.close()` 在宿主释放场景借用后执行。每条消息都会触发界面更新，也可显式调用 `ctx.request_redraw()`。
+- `ctx.set_theme(mode)`、`ctx.set_accent(rgb)` 更新主题目标。高对比度仍然优先。
+- `ctx.focus("editor")` 在下一次布局后聚焦并滚动到对应控件。`ctx.scroll_to("section")` 可定位到任意带 key 的节点，保留当前焦点。同一轮布局采用最后一次定位请求。
+- `ctx.toast(text)` 默认停留三秒。可用 `ctx.toast_for(text, duration)` 指定 `std::time::Duration`。新提示替换旧提示，停留期间由宿主空闲计时器检查到期时间，提示自身只在淡入淡出时请求动画帧。读屏器通过 Status 节点获取文字。
+- `ctx.dialog(Dialog::new(title).confirm(label, msg).cancel(label, msg))` 打开确认框。省略按钮配置时对应按钮只关闭弹窗。`.danger()` 将初始焦点置于取消按钮。Tab、Shift+Tab 和方向键在弹窗内切换，Enter 或空格激活，Esc 取消。弹窗退出期间继续拦截背景输入。弹窗关闭后恢复页面焦点，弹窗期间收到的新 Toast 会在关闭后显示。
+
+### 后台工作
+
+`ctx.spawn(move || Msg::Loaded(load_data()))` 用于阻塞任务，`ctx.spawn_async(async move { Msg::Loaded(load_data_async().await) })` 用于可独立运行的 Future。两者都返回 `std::io::Result<()>`，表示线程是否启动成功。业务失败可通过自定义消息里的 `Result` 交给更新函数处理。
+
+每个任务使用一个后台线程，适合少量独立工作。任务和消息需要满足 `Send + 'static`。没有内置 Tokio 或网络 I/O 运行时。完成结果按到达顺序在 UI 线程派发，工作线程通过 `frame::wake` 唤醒窗口。窗口关闭会唤醒并释放等待中的 Future，已经执行的阻塞调用自行结束，迟到的消息丢弃。
+
+### 自定义动画
+
+`ViewContext::size()` 返回当前客户区 DIP 尺寸。`ctx.animate(key, goal, motion)` 首次直接取目标值，目标变化时从当前值过渡，支持中途反向。每次构建视图时都要调用仍需保留的动画，未使用的轨道会被回收。一个窗口内用不同名称区分独立动画。
+
+`View::opacity(t)` 对整棵子树合成透明度。透明度为零时保留布局占位，同时从命中、焦点和无障碍树移除。`translate_y(dip)` 同步移动绘制位置、鼠标命中和无障碍边界，兄弟节点保持原位。
+
+## 响应式页面
+
+窗口级的变化用 `App::view_with_size(|state, size| ...)`。每次绘制都会传入当前客户区的 `Size2`，单位是 DIP。比如 [响应式示例](examples/responsive.rs) 在宽度小于 680 DIP 时把左侧导航换成顶部标签页。
+
+容器内的变化用 `.stack_below(width)`。布局引擎先分配父级空间，扣除内边距，再比较容器的内容宽度。小于阈值时纵向排列，等于阈值时仍然横排。纵排时默认拉伸子项宽度，显式宽度和 `align_self` 仍然生效。该方法沿用原来的节点，输入框和焦点可以跨过断点保留。切换整棵视图时，请让需要保留状态的控件及其父级保持稳定的 key。
+
+```rust
+use ningora::prelude::*;
+
+fn actions() -> View<i32> {
+    row![View::button("上一步", -1), View::primary_button("下一步", 1)]
+        .gap(12.0)
+        .padding(16.0)
+        .stack_below(280.0)
+}
+```
+
+### 常用复合控件
+
+| 构造方式 | 行为 |
+|---|---|
+| `View::setting_row(title, hint, control)` | 标题、说明和任意控件，内容宽度低于 360 DIP 默认堆叠，可用 `.stack_below(...)` 覆盖。缺失的无障碍名称和描述取自标题和说明。 |
+| `View::switch_row(title, hint, enabled, msg)` | 整行可点击，只有一个键盘焦点和开关语义节点。 |
+| `View::section(title, content)` | 标题和带内边距的卡片分组。 |
+| `View::tabs(index, items)`、`View::navigation(index, items)` | 横向标签和纵向导航。传入从零开始的选中索引与 `[(标签, 消息), ...]`。方向键在同组内循环并发出对应消息。 |
+| `View::select(index, expanded, toggle, items)` | 受控选择器在页面内展开，会推开下方内容。收到 `toggle` 后切换展开状态，收到选项消息后更新索引并收起。方向键移动焦点，Enter 或空格确认，Esc 请求收起。 |
+| `View::progress(fraction)`、`View::spinner()` | 只读进度条接受 0 到 1 的比例值。加载指示器仅在视口内请求动画帧。可用 `.accessible_name(...)` 指明进度含义。 |
+| `View::empty_state(title, hint)` | 居中显示空状态。选填说明传空字符串即可省略。 |
+
+给容器调用 `.disabled(true)` 会同时禁用内部控件。使用 `cargo test --lib` 和 `cargo test --example responsive` 可无窗口验证控件、布局和示例的断点行为。
+
 ## 设计取向
 
-- 两档使用方式：底层 `widgets` 是即时绘制，命中与状态由场景自己管理；`ui::View` + `ui::Ui` 面向常规页面，业务状态仍在调用方，布局与交互交给运行时。
+- 单窗口应用从 `App` 开始。自定义场景可组合 `Scene` 与 `ui::Ui`，需要手工命中与绘制时可直接使用 `widgets` 和 `paint`。
 - 一切视觉来自令牌：颜色、圆角、边框宽度、字重都在 `theme` 里；组件不写死颜色。
 - 动画集中管理：所有过渡由 `AnimationManager` 的轨道驱动，组件不持有私有计时器。
 - 单线程假设：渲染与命中都在窗口线程；内部用线程局部缓存（`thread_local`/`RefCell`）。
@@ -169,9 +307,9 @@ app.edit.key(&mut app.protocol, vk, shift, ctrl);  // 方向键/全选等
 ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.3.0" }
 ```
 
-本地联调可临时换 `path = "../ningora"`，或用 `[patch]` 覆盖；验证完还原 tag。
+以上旧版 tag 适用于已有接口。使用本文的 `App` 示例时请先按「快速开始」接入本地开发版，发布后再切换到包含该接口的 tag。
 
-实现 `Scene` 并交给 `run_scene`：
+自定义场景可实现 `Scene` 并交给 `run_scene`。下列片段只列出部分回调，完整实现见 [声明式场景](examples/declarative.rs)。
 
 ```rust
 use ningora::frame::{run_scene, Scene};
@@ -188,6 +326,8 @@ impl Scene for MyApp {
 
 ## 展示页与门禁
 
+- `cargo test --lib app::` 运行应用入口的无窗口测试。`cargo build --examples` 只编译示例。
+- `cargo run --example counter` 和 `cargo run --example settings` 分别打开计数器和设置页窗口。
 - `cargo run --bin ningora-gallery`：主题/主题色、DPI 芯片、组件五态并排与可点实物、对话框/浮层演示（`gallery` 与产品面板共用 `frame::run_scene` 宿主）。
 - `cargo run --example declarative`：最小声明式设置页；接入 `Scene::accessibility/accessibility_action/key_with_modifiers/insert_char`，含可编辑备注、开关与滑块，可作为真实 UIA/键盘客户端的手工探针。
 - 提交前跑齐 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`；改动推 main 后打 tag，下游以 tag 依赖，先推库再推下游。

@@ -21,6 +21,13 @@ pub enum AccessibilityRole {
     Status,
     /// A tab in a host-owned navigation strip; selected state is meaningful.
     Tab,
+    /// Toggle button at the top of an inline selection list.
+    Disclosure {
+        expanded: bool,
+    },
+    Option,
+    /// Determinate for a bar, indeterminate for a spinner.
+    Progress,
     Switch,
     Slider,
     TextInput,

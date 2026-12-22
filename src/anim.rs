@@ -8,6 +8,15 @@
 
 use std::time::Instant;
 
+thread_local! {
+    // A headless driver can override the start time of tracks for one event.
+    pub(crate) static TEST_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn animation_time() -> Instant {
+    TEST_TIME.get().unwrap_or_else(Instant::now)
+}
+
 /// Hover glow. Linear, same as the studio hit glow.
 pub const HOVER: Motion = Motion::Linear {
     duration: 0.11,
@@ -74,8 +83,19 @@ pub enum Motion {
     Linear { duration: f32, min_step: f32 },
     /// origin -> goal over duration. Mostly constant speed, short ease at the end.
     Smooth { duration: f32 },
+    /// Cubic ease-out between the current value and a new destination.
+    EaseOut { duration: f32 },
     /// Constant speed in units per second. snap ends the last invisible crawl.
     Run { speed: f32, snap: f32 },
+}
+
+impl Motion {
+    /// Cubic ease-out over the given number of milliseconds.
+    pub fn ease_out(millis: u32) -> Self {
+        Self::EaseOut {
+            duration: millis as f32 / 1000.0,
+        }
+    }
 }
 
 struct Track {
@@ -98,7 +118,7 @@ impl AnimationManager {
     pub fn new() -> Self {
         Self {
             tracks: Vec::new(),
-            clock: Instant::now(),
+            clock: animation_time(),
         }
     }
 
@@ -132,7 +152,7 @@ impl AnimationManager {
 
     /// Jump, and forget any in-flight ease. Used at startup and when a hover ends a delay.
     pub fn snap(&mut self, id: TrackId, value: f32) {
-        let now = Instant::now();
+        let now = animation_time();
         match self.index(id) {
             Ok(index) => {
                 let track = &mut self.tracks[index].1;
@@ -170,9 +190,9 @@ impl AnimationManager {
                 if same_goal {
                     return;
                 }
-                if matches!(motion, Motion::Smooth { .. }) {
+                if matches!(motion, Motion::Smooth { .. } | Motion::EaseOut { .. }) {
                     track.origin = track.value;
-                    track.started = Instant::now();
+                    track.started = animation_time();
                 }
                 track.goal = goal;
             }
@@ -184,7 +204,7 @@ impl AnimationManager {
                         value: 0.0,
                         goal,
                         origin: 0.0,
-                        started: Instant::now(),
+                        started: animation_time(),
                         motion,
                     },
                 ),
@@ -210,6 +230,13 @@ impl AnimationManager {
         self.tracks
             .iter()
             .any(|(_, track)| (track.value - track.goal).abs() > 0.001)
+    }
+
+    pub(crate) fn active_count(&self) -> usize {
+        self.tracks
+            .iter()
+            .filter(|(_, track)| (track.value - track.goal).abs() > 0.001)
+            .count()
     }
 
     /// 0..1 sine pulse. The connecting dot uses this so it does not own a timer.
@@ -252,6 +279,15 @@ fn step_track(track: &mut Track, now: Instant, dt: f32) {
                 track.value = (track.value + step).min(track.goal);
             } else {
                 track.value = (track.value - step).max(track.goal);
+            }
+        }
+        Motion::EaseOut { duration } => {
+            let t = (now.saturating_duration_since(track.started).as_secs_f32()
+                / duration.max(0.001))
+            .clamp(0.0, 1.0);
+            track.value = track.goal + (track.origin - track.goal) * (1.0 - t).powi(3);
+            if (track.value - track.goal).abs() <= 0.001 {
+                track.value = track.goal;
             }
         }
         Motion::Smooth { duration } => {
@@ -482,6 +518,24 @@ impl Default for Indicator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cubic_ease_out_uses_elapsed_time_and_retargets_from_the_current_pose() {
+        let mut tracks = AnimationManager::new();
+        let id = TrackId::new(5, 0);
+        tracks.snap(id, 0.0);
+        tracks.set_goal(id, 8.0, Motion::ease_out(200));
+        let start = tracks.tracks[0].1.started;
+        tracks.tick(start + std::time::Duration::from_millis(100), 0.016);
+        assert!((tracks.get(id) - 7.0).abs() < 0.0001);
+        tracks.set_goal(id, 0.0, Motion::ease_out(200));
+        let reverse = tracks.tracks[0].1.started;
+        tracks.tick(reverse, 0.016);
+        assert!((tracks.get(id) - 7.0).abs() < 0.0001);
+        tracks.tick(reverse + std::time::Duration::from_millis(200), 0.016);
+        assert_eq!(tracks.get(id), 0.0);
+        assert!(!tracks.moving());
+    }
 
     #[test]
     fn approach_reaches_goal_and_does_not_overshoot() {

@@ -2,8 +2,9 @@
 
 纯 UI 组件库（Direct2D/DirectWrite 即时模式），**不依赖 BatteryTray**，也不要把业务数据/状态塞进来；需要业务值时由调用方通过参数/回调/场景状态传入。工作区 `../AGENTS.md` 的版本、推送、tag 规则优先。
 
-## 先分清两套“宿主”
+## 窗口入口与共享宿主
 
+- **高级应用入口** → `src/app/mod.rs` 的 `App::new(...).view(...).update(...).run()`。内部 `src/app/scene.rs` 把输入、IME、主题、动画、滚动和无障碍接到 `Ui`，仍使用共享宿主。常用导入见 `src/prelude.rs`，布局宏与助手见 `src/ui/view.rs`。无窗口测试用 `cargo test --lib app::`，示例见 `examples/{counter,settings}.rs`。
 - **产品窗口** → `src/frame.rs`：`Scene` trait 与 `run_scene`，BatteryTray 面板走这里。
 - **展示页** → `src/bin/ningora-gallery/{main,gallery}.rs`：**bin 自己的模块，不编入 `ningora` 库**。`main.rs` 是 bin crate 根（`mod gallery;`），通过库名 `ningora::...` 使用组件和绘制原语；`Gallery` 实现 `ningora::frame::Scene`，统一由 `frame::run_scene` 启动。库根不导出 `run`/`show_error`。
 - 产品面板与展示页共用唯一宿主 `src/frame.rs` 的 DPI/建窗/消息循环/帧节拍；改窗口生命周期、DPI 或输入泵只需改这一处。展示页的 DPI 预览通过 `Scene::preferred_dpi` 请求；旧 `host.rs` 与 `--bench` 已删除，后续性能探针应使用 `BatteryTray --anim-probe` 或新的无窗口计时。
@@ -12,6 +13,9 @@
 
 | 要改什么 | 先看文件 | 入口符号 / 说明 |
 | --- | --- | --- |
+| 调试工具、无窗口测试与教程 | `src/debug.rs`、`src/app/scene/testing.rs` | `App::debug`、`App::test`、`TestApp::snapshot`。公开接口用 `cargo test --test headless` 验证，完整清单用 `cargo test --example checklist`。`docs/tutorial.md` 编入库文档，`cargo test --doc` 运行无窗口片段，涉及开窗的代码须标 `no_run`。 |
+| 应用命令、异步、弹窗和自定义动画 | `src/app/{context,tasks,overlay,motion,scene}.rs` | `update_with` 的 `Context` 收集命令，窗口操作由 `Scene::flush` 调用 `frame::window_commands`。任务通过通道和 `frame::wake` 返回消息。Modal 独占输入和语义树，Toast 由空闲计时器退场。`view_with` 的 `ViewContext::animate` 用命名轨道。示例见 `examples/effects.rs`，无窗口测试见 `src/app/scene/tests/effects.rs`。 |
+| 声明式复合控件与响应式布局 | `src/ui/view/composites.rs`、`src/ui/layout.rs` | `View::setting_row/switch_row/section/tabs/navigation/select/progress/spinner/empty_state`；容器断点 `View::stack_below`、`LayoutElement::direction_at`，窗口尺寸 `App::view_with_size`。键盘见 `src/ui/runtime/choices.rs`，语义和绘制见 `runtime.rs`、`a11y.rs`、`uia.rs`。无窗口测试用 `cargo test --lib` 和 `cargo test --example responsive`。 |
 | 某个控件的外观/尺寸/状态样式 | `src/widgets/` | 对外仍是 `widgets::` 一个名字空间（mod.rs `pub use`）。`controls`：`frame`、`button`、`action_button`、`color_choice`、`icon_button`、`switch`/`switch_label`、`checkbox`、`slider` 系、`toggle`/`icon_row`/`setting_switch_row`；`layout`：`Flex`、`divider`、`nav_slot`/`navigation`、`stepper`、`plate`、`dialog`/`Dialog`、`popover`/`toast_bubble`/`tooltip_bubble`；`media`：`battery_*`、`device_icon`、`device_card`/`DeviceSample`、`status_badge`、`connection_status`、`card`；`text`：`text_field`/`text_area`、`caret_*`、`section_title`/`caption`/`body_*`/`muted`/`setting_row`。`Paint`、命中入口 `hit`（`pub(crate)`）、`Scroll` 与单元测试在 `widgets/mod.rs`。 |
 | 动态电量卡片 | `src/widgets/power.rs`、`src/paint/fx.rs` | `PowerCard` 接收外部状态和图片绘制回调，`GaugeMotion` 由宿主按帧推进，`GaugeStyle` 选择星轨、潮汐或脉冲。渐变和描边资源在 `paint::drop_brushes` 中释放。 |
 | 控件状态如何由交互驱动 | `src/interact.rs` | `Visual`（hover/press/focus/disabled）、`Hot`/`HotKind` 命中记录、`hit_at`、`visual_of`/`sync_visual`；`Role`、`Glyph`、`StatusKind`、`LinkState`、`CheckMark` 等组件枚举。静态样本传强制 `Visual` 且不传 id；活控件传 id 并写入 `paint.hits`，由宿主场景查 `hit_at`。控件自己不拥有计时器。 |

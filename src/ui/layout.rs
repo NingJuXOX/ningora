@@ -289,6 +289,10 @@ pub trait TextMeasure {
 /// Adapter implemented by `View` and by headless layout fixtures.
 pub trait LayoutElement {
     fn style(&self) -> &Style;
+    /// Resolve a local breakpoint after padding and parent flex sizing.
+    fn direction_at(&self, _content_width: f32) -> Direction {
+        self.style().direction
+    }
     fn children(&self) -> &[Self]
     where
         Self: Sized;
@@ -423,6 +427,7 @@ fn arrange<T: LayoutElement>(
         available_width,
     );
     let content_w = nonneg(width - pad_w);
+    let direction = node.direction_at(content_w);
     let explicit_or_forced_h = forced_height.or_else(|| style.height.resolve(available_height));
     let height = if let Some(value) = explicit_or_forced_h {
         clamp_dimension(value, style.min_height, style.max_height, available_height)
@@ -434,8 +439,8 @@ fn arrange<T: LayoutElement>(
             available_height,
         )
     } else {
-        let children = layout_children(node, content_w, None, meter);
-        let auto_height = pad_h + children.content_height(style.direction);
+        let children = layout_children(node, direction, content_w, None, meter);
+        let auto_height = pad_h + children.content_height(direction);
         clamp_dimension(
             auto_height,
             style.min_height,
@@ -447,7 +452,7 @@ fn arrange<T: LayoutElement>(
     let inner = if node.children().is_empty() {
         Vec::new()
     } else {
-        layout_children(node, content_w, Some(content_h), meter).children
+        layout_children(node, direction, content_w, Some(content_h), meter).children
     };
     LayoutBox {
         rect: Rect::new(0.0, 0.0, width, height),
@@ -500,6 +505,7 @@ fn main_min_max(style: &Style, horizontal: bool, reference: Option<f32>) -> (f32
 
 fn layout_children<T: LayoutElement>(
     node: &T,
+    direction: Direction,
     content_w: f32,
     content_h: Option<f32>,
     meter: &dyn TextMeasure,
@@ -513,7 +519,13 @@ fn layout_children<T: LayoutElement>(
             used_cross: 0.0,
         };
     }
-    let horizontal = style.direction == Direction::Row;
+    let horizontal = direction == Direction::Row;
+    // A stacked row fills the narrower column. Per-child alignment still wins.
+    let align_items = if direction == style.direction {
+        style.align_items
+    } else {
+        Align::Stretch
+    };
     let gap = nonneg(style.gap);
     let total_gap = gap * children.len().saturating_sub(1) as f32;
     let inner_main = if horizontal {
@@ -527,6 +539,9 @@ fn layout_children<T: LayoutElement>(
         Some(content_w)
     };
     let mut bases = Vec::with_capacity(children.len());
+    // A nested card or section often keeps exactly its measured height.
+    // Retain the column probe for this pass instead of traversing it again.
+    let mut probes = Vec::with_capacity(children.len());
     let mut minimums = Vec::with_capacity(children.len());
     let mut maximums = Vec::with_capacity(children.len());
     for child in children {
@@ -545,6 +560,7 @@ fn layout_children<T: LayoutElement>(
             .flex_basis
             .resolve(inner_main)
             .or_else(|| main.resolve(None));
+        let mut measured = None;
         let base = if let Some(explicit_basis) = basis {
             explicit_basis + main_margin(child_style, horizontal)
         } else if horizontal {
@@ -555,15 +571,20 @@ fn layout_children<T: LayoutElement>(
             // Probe with that width instead of using unwrapped intrinsic height.
             let margin = child_style.margin;
             let child_cross = nonneg(content_w - margin.horizontal());
-            let align = child_style.align_self.unwrap_or(style.align_items);
+            let align = child_style.align_self.unwrap_or(align_items);
             let stretch = if align == Align::Stretch && auto_cross_stretch(child_style, false) {
                 Some(child_cross)
             } else {
                 None
             };
             let probe = arrange(child, Some(child_cross), content_h, stretch, None, meter);
-            probe.rect.h + margin.vertical()
+            let height = probe.rect.h + margin.vertical();
+            if child_cross == content_w {
+                measured = Some(probe);
+            }
+            height
         };
+        probes.push(measured);
         bases.push(base.max(min_main).min(max_main));
     }
     let mut targets = bases.clone();
@@ -607,8 +628,10 @@ fn layout_children<T: LayoutElement>(
                 .map(|(index, base)| base * children[index].style().flex_shrink)
                 .sum();
             if shrink_weight > 0.0 {
-                let factor = (1.0 + free / shrink_weight).max(0.0);
                 for (index, target) in targets.iter_mut().enumerate() {
+                    // Fixed spacers (shrink = 0) keep their full basis.
+                    let factor =
+                        (1.0 + free * children[index].style().flex_shrink / shrink_weight).max(0.0);
                     *target = (*target * factor).clamp(minimums[index], maximums[index]);
                 }
             }
@@ -623,7 +646,7 @@ fn layout_children<T: LayoutElement>(
         let margin = child_style.margin;
         let margin_main = main_margin(child_style, horizontal);
         let target_main = nonneg(targets[index] - margin_main);
-        let align = child_style.align_self.unwrap_or(style.align_items);
+        let align = child_style.align_self.unwrap_or(align_items);
         let stretch = align == Align::Stretch && auto_cross_stretch(child_style, horizontal);
         let (forced_w, forced_h) = if horizontal {
             let cross = if stretch {
@@ -640,7 +663,10 @@ fn layout_children<T: LayoutElement>(
             };
             (cross, Some(target_main))
         };
-        let mut laid = arrange(child, Some(content_w), content_h, forced_w, forced_h, meter);
+        let mut laid = match probes[index].take() {
+            Some(probe) if probe.rect.h == target_main => probe,
+            _ => arrange(child, Some(content_w), content_h, forced_w, forced_h, meter),
+        };
         let actual_main = if horizontal {
             laid.rect.w + margin.horizontal()
         } else {
@@ -680,7 +706,7 @@ fn layout_children<T: LayoutElement>(
     for (index, child) in placed.iter_mut().enumerate() {
         let child_style = children[index].style();
         let margin = child_style.margin;
-        let align = child_style.align_self.unwrap_or(style.align_items);
+        let align = child_style.align_self.unwrap_or(align_items);
         let actual_cross = if horizontal {
             child.rect.h + margin.vertical()
         } else {

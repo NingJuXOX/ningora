@@ -3,12 +3,32 @@
 //! Views are cheap to rebuild every frame: they only describe what the current
 //! state should look like. Layout and interaction state live in `Ui`.
 
+mod composites;
+
 use super::layout::{
-    Align, Dimension, FontRole, Justify, LayoutElement, Size2, Style, TextMeasure, TextRequest,
+    Align, Dimension, Direction, FontRole, Justify, LayoutElement, Size2, Style, TextMeasure,
+    TextRequest,
 };
+use super::AccessibilityRole;
 use crate::geom::Rect;
 use crate::interact::{Role, Visual};
 use std::rc::Rc;
+
+/// Build a row of views in source order. Accepts a trailing comma.
+#[macro_export]
+macro_rules! row {
+    ($($child:expr),* $(,)?) => {
+        $crate::ui::View::row()$(.child($child))*
+    };
+}
+
+/// Build a column of views in source order. Accepts a trailing comma.
+#[macro_export]
+macro_rules! column {
+    ($($child:expr),* $(,)?) => {
+        $crate::ui::View::column()$(.child($child))*
+    };
+}
 
 pub(super) type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>, Rect, Visual)>;
 
@@ -16,6 +36,8 @@ pub(super) type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>,
 /// controls delegate to the established immediate-mode widgets.
 pub(crate) enum NodeKind<M> {
     Container,
+    Card,
+    Progress(Option<f32>),
     Text {
         text: String,
         role: FontRole,
@@ -23,6 +45,11 @@ pub(crate) enum NodeKind<M> {
     Button {
         label: String,
         role: Role,
+        semantic: AccessibilityRole,
+        action: Option<Rc<M>>,
+    },
+    SwitchRow {
+        value: bool,
         action: Option<Rc<M>>,
     },
     Switch {
@@ -83,6 +110,9 @@ impl TextFilter {
 /// library never interprets it. Slider callbacks receive the new 0..1 value.
 pub struct View<M> {
     pub(crate) style: Style,
+    pub(crate) opacity: f32,
+    pub(crate) offset_y: f32,
+    stack_threshold: Option<f32>,
     pub(crate) kind: NodeKind<M>,
     pub(crate) key: Option<String>,
     pub(crate) disabled: bool,
@@ -96,6 +126,9 @@ impl<M> View<M> {
     fn new(kind: NodeKind<M>, style: Style) -> Self {
         Self {
             style,
+            opacity: 1.0,
+            offset_y: 0.0,
+            stack_threshold: None,
             kind,
             key: None,
             disabled: false,
@@ -111,6 +144,55 @@ impl<M> View<M> {
     }
     pub fn row() -> Self {
         Self::new(NodeKind::Container, Style::row())
+    }
+
+    /// Composite the subtree as one layer. Zero hides the subtree from
+    /// input and accessibility while retaining its layout space.
+    pub fn opacity(mut self, value: f32) -> Self {
+        self.opacity = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// Shift drawing, hit testing and semantic bounds without reflowing siblings.
+    pub fn translate_y(mut self, dip: f32) -> Self {
+        self.offset_y = if dip.is_finite() { dip } else { 0.0 };
+        self
+    }
+
+    /// Stack this row vertically when its content width (excluding padding)
+    /// falls below the given DIP threshold. Children retain their identities.
+    pub fn stack_below(mut self, width: f32) -> Self {
+        self.stack_threshold = Some(width.max(0.0));
+        self
+    }
+
+    /// Take up remaining space along the parent row or column.
+    pub fn spacer() -> Self {
+        Self::column().grow(1.0)
+    }
+
+    /// Reserve a fixed gap along the parent's main axis.
+    pub fn space(dip: f32) -> Self {
+        Self::column().basis(dip.max(0.0)).shrink(0.0)
+    }
+
+    /// Center the child along both axes of this container.
+    pub fn center(content: Self) -> Self {
+        Self::column()
+            .align_items(Align::Center)
+            .justify_content(Justify::Center)
+            .child(content)
+    }
+
+    /// Wrap content in a themed card. Override the default inset with `.padding()`.
+    pub fn card(content: Self) -> Self {
+        Self::new(NodeKind::Card, Style::column())
+            .padding(16.0)
+            .child(content)
     }
 
     /// Body text. Use `.title()`, `.caption()` or `.mono()` for other roles.
@@ -141,6 +223,7 @@ impl<M> View<M> {
             NodeKind::Button {
                 label: label.into(),
                 role: Role::Subtle,
+                semantic: AccessibilityRole::Button,
                 action: action.map(Rc::new),
             },
             Style::default(),
@@ -401,6 +484,16 @@ impl<M> View<M> {
 }
 
 impl<M> LayoutElement for View<M> {
+    fn direction_at(&self, content_width: f32) -> Direction {
+        if self
+            .stack_threshold
+            .is_some_and(|limit| content_width < limit)
+        {
+            Direction::Column
+        } else {
+            self.style.direction
+        }
+    }
     fn style(&self) -> &Style {
         &self.style
     }
@@ -432,13 +525,18 @@ impl<M> LayoutElement for View<M> {
                 Some(Size2::new((label_width + 28.0).max(64.0), 34.0))
             }
             NodeKind::Switch { .. } => Some(Size2::new(46.0, 26.0)),
+            NodeKind::Progress(Some(_)) => Some(Size2::new(160.0, 6.0)),
+            NodeKind::Progress(None) => Some(Size2::new(24.0, 24.0)),
             NodeKind::Slider { .. } => Some(Size2::new(180.0, 26.0)),
             NodeKind::TextInput { .. } => Some(Size2::new(140.0, 34.0)),
             NodeKind::TextArea { .. } => Some(Size2::new(320.0, 140.0)),
             NodeKind::Swatch { .. } => Some(Size2::new(28.0, 28.0)),
             NodeKind::Custom { .. } if self.children.is_empty() => Some(Size2::new(0.0, 0.0)),
             NodeKind::Divider => Some(Size2::new(0.0, 1.0)),
-            NodeKind::Custom { .. } | NodeKind::Container => None,
+            NodeKind::Custom { .. }
+            | NodeKind::Container
+            | NodeKind::Card
+            | NodeKind::SwitchRow { .. } => None,
         }
     }
 }

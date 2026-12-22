@@ -1,6 +1,7 @@
 //! Stateful runtime for the declarative view tree: layout, hit testing, focus,
 //! animation and event emission. Rendering still uses the proven widgets.
 
+mod choices;
 mod reorder;
 
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,7 @@ struct Point {
 }
 
 struct DrawContext<'a> {
+    parent_disabled: bool,
     target: &'a ID2D1HwndRenderTarget,
     fonts: &'a Fonts,
     palette: Palette,
@@ -148,8 +150,8 @@ struct ControlEntry<M> {
     disabled: bool,
 }
 
-struct DirectMeter<'a> {
-    fonts: &'a Fonts,
+pub(crate) struct DirectMeter<'a> {
+    pub(crate) fonts: &'a Fonts,
 }
 
 impl TextMeasure for DirectMeter<'_> {
@@ -168,7 +170,7 @@ impl TextMeasure for DirectMeter<'_> {
     }
 }
 
-fn fallback_text_size(request: &TextRequest<'_>) -> Size2 {
+pub(crate) fn fallback_text_size(request: &TextRequest<'_>) -> Size2 {
     let characters = request.text.chars().count() as f32;
     let (advance, line) = match request.font {
         FontRole::Title => (16.0, 30.0),
@@ -206,6 +208,8 @@ fn intersect(a: Rect, b: Rect) -> Option<Rect> {
 /// the application keeps its own model and rebuilds the `View` from it.
 pub struct Ui<M> {
     anim: AnimationManager,
+    spinner_visible: bool,
+    spinner_phase: f32,
     pointer: (f32, f32),
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
@@ -216,7 +220,8 @@ pub struct Ui<M> {
     hits: Vec<HitTarget>,
     controls: HashMap<NodeId, ControlEntry<M>>,
     focus_order: Vec<NodeId>,
-    accessibility: Vec<AccessibilityNode>,
+    pub(crate) accessibility: Vec<AccessibilityNode>,
+    requested_target: Option<(String, bool)>,
     known_controls: HashSet<NodeId>,
     last_layout: Option<LayoutBox>,
     prepared_at: Option<Instant>,
@@ -234,6 +239,8 @@ impl<M> Ui<M> {
     pub fn new() -> Self {
         Self {
             anim: AnimationManager::new(),
+            spinner_visible: false,
+            spinner_phase: 0.0,
             pointer: (0.0, 0.0),
             hovered: None,
             pressed: None,
@@ -245,6 +252,7 @@ impl<M> Ui<M> {
             controls: HashMap::new(),
             focus_order: Vec::new(),
             accessibility: Vec::new(),
+            requested_target: None,
             known_controls: HashSet::new(),
             last_layout: None,
             prepared_at: None,
@@ -328,7 +336,23 @@ impl<M> Ui<M> {
             .is_some_and(|hit| matches!(hit.kind, HitKind::TextInput | HitKind::TextArea))
     }
     pub fn wants_frames(&self) -> bool {
-        self.anim.moving() || self.reorder.as_ref().is_some_and(|drag| drag.anim.moving())
+        self.spinner_visible
+            || self.anim.moving()
+            || self.reorder.as_ref().is_some_and(|drag| drag.anim.moving())
+    }
+
+    /// Active control tracks, drag transitions and the shared spinner clock.
+    pub fn active_animations(&self) -> usize {
+        self.anim.active_count()
+            + usize::from(self.spinner_visible)
+            + self
+                .reorder
+                .as_ref()
+                .map_or(0, |drag| drag.anim.active_count())
+    }
+
+    pub(crate) fn hit_bounds(&self, id: NodeId) -> Option<Rect> {
+        self.hit_of(id).map(|hit| hit.rect)
     }
 
     /// Caret rectangle in window coordinates from the most recent scrolled
@@ -412,12 +436,20 @@ impl<M> Ui<M> {
     /// when it fits. Oversized controls align to the top so their upper part
     /// remains reachable. Uses the full bounds recorded by the latest layout.
     fn reveal_focus(&mut self, id: NodeId) {
+        if let Some(entry) = self.controls.get(&id) {
+            self.reveal_bounds(entry.bounds);
+        }
+    }
+
+    pub(crate) fn request_target(&mut self, key: String, focus: bool) {
+        self.requested_target = Some((key, focus));
+    }
+
+    fn reveal_bounds(&mut self, bounds: Rect) {
         if self.scroll_max <= 0.0 {
             return;
         }
-        let (Some(viewport), Some(bounds)) =
-            (self.hit_clip, self.controls.get(&id).map(|c| c.bounds))
-        else {
+        let Some(viewport) = self.hit_clip else {
             return;
         };
         let margin = 8.0_f32.min(viewport.h / 4.0);
@@ -448,20 +480,60 @@ impl<M> Ui<M> {
         let layout = compute_content_layout(view, viewport.width, meter);
         self.scroll_max = (layout.rect.h - viewport.height).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.scroll_max);
-        self.hit_clip = Some(Rect::new(0.0, 0.0, viewport.width, viewport.height));
-        self.prepare(view, &layout, 0.0, -self.scroll_y);
+        self.prepare_viewport(
+            view,
+            &layout,
+            Rect::new(0.0, 0.0, viewport.width, viewport.height),
+        );
         self.last_layout = Some(layout);
         self.scroll_max
+    }
+
+    fn prepare_viewport(&mut self, view: &View<M>, layout: &LayoutBox, clip: Rect) {
+        let resized = self
+            .hit_clip
+            .is_some_and(|old| old.w != clip.w || old.h != clip.h);
+        let keep_visible = resized && self.focus.is_some_and(|id| self.hit_of(id).is_some());
+        self.hit_clip = Some(clip);
+        self.prepare(view, layout, clip.x, clip.y - self.scroll_y);
+        // Reflow may push a previously visible edit below the fold. Never
+        // override manual scrolling during ordinary repaints.
+        let before = (self.scroll_y, self.focus);
+        if let Some((key, focus)) = self.requested_target.take() {
+            if let Some(node) = self.accessibility_node(&key) {
+                let (id, bounds) = (node.id, node.bounds);
+                if focus && self.focus_order.contains(&id) {
+                    self.set_focus(Some(id));
+                }
+                self.reveal_bounds(bounds);
+            }
+        } else if keep_visible {
+            if let Some(id) = self.focus {
+                self.reveal_focus(id);
+            }
+        }
+        if before != (self.scroll_y, self.focus) {
+            self.prepare(view, layout, clip.x, clip.y - self.scroll_y);
+        }
+    }
+
+    pub(crate) fn prepare_overlay(&mut self, view: &View<M>, layout: &LayoutBox, clip: Rect) {
+        self.scroll_max = (layout.rect.h - clip.h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.scroll_max);
+        self.prepare_viewport(view, layout, clip);
     }
 
     /// Advance control animations. The host supplies a monotonic `now` and a
     /// clamped dt; callers keep painting only while `wants_frames()` is true.
     pub fn tick(&mut self, now: Instant, dt: f32) -> bool {
+        if self.spinner_visible {
+            self.spinner_phase = (self.spinner_phase + dt).rem_euclid(1.0);
+        }
         let reordering = self
             .reorder
             .as_mut()
             .is_some_and(|drag| drag.anim.tick(now, dt));
-        self.anim.tick(now, dt) || reordering
+        self.anim.tick(now, dt) || reordering || self.spinner_visible
     }
 
     pub fn take_events(&mut self) -> Vec<UiEvent<M>> {
@@ -683,7 +755,18 @@ impl<M> Ui<M> {
         self.focus_order.clear();
         self.accessibility.clear();
         self.text_caret = None;
-        self.collect(view, layout, ROOT_SEED, 0, origin_x, origin_y);
+        self.spinner_visible = false;
+        self.collect(
+            view,
+            layout,
+            ROOT_SEED,
+            0,
+            Point {
+                x: origin_x,
+                y: origin_y,
+            },
+            false,
+        );
         if let Some(focus) = self.focus {
             if !self.focus_order.contains(&focus) {
                 self.focus = None;
@@ -740,18 +823,21 @@ impl<M> Ui<M> {
         layout: &LayoutBox,
         parent: u64,
         index: usize,
-        origin_x: f32,
-        origin_y: f32,
+        origin: Point,
+        parent_disabled: bool,
     ) {
+        if view.opacity == 0.0 {
+            return;
+        }
         let id = NodeId::child(parent, index, view.key.as_deref());
         let rect = Rect::new(
-            origin_x + layout.rect.x,
-            origin_y + layout.rect.y,
+            origin.x + layout.rect.x,
+            origin.y + layout.rect.y + view.offset_y,
             layout.rect.w,
             layout.rect.h,
         );
         let mut value_goal = None;
-        let mut disabled = view.disabled;
+        let mut disabled = parent_disabled || view.disabled;
         let control = match &view.kind {
             NodeKind::Button { action, .. }
             | NodeKind::Custom {
@@ -766,7 +852,7 @@ impl<M> Ui<M> {
                     HitKind::Button,
                 ))
             }
-            NodeKind::Switch { value, action } => {
+            NodeKind::Switch { value, action } | NodeKind::SwitchRow { value, action } => {
                 disabled |= action.is_none();
                 value_goal = Some(if *value { 1.0 } else { 0.0 });
                 Some((
@@ -817,11 +903,14 @@ impl<M> Ui<M> {
                 on_change: Some(callback),
                 ..
             } => {
-                self.text_edits.entry(id).or_insert_with(|| {
-                    let mut edit = TextEdit::new();
-                    edit.reset(value);
-                    edit
-                });
+                self.text_edits
+                    .entry(id)
+                    .or_insert_with(|| {
+                        let mut edit = TextEdit::new();
+                        edit.reset(value);
+                        edit
+                    })
+                    .set_bounds(rect);
                 Some((
                     ControlKind::TextArea {
                         value: value.clone(),
@@ -890,12 +979,30 @@ impl<M> Ui<M> {
         } else {
             Some(NodeId(parent))
         };
-        let described = self.describe_node(view, id, parent_id, rect);
+        let mut described = self.describe_node(view, id, parent_id, rect);
+        described.enabled &= !disabled;
+        if matches!(view.kind, NodeKind::Progress(None)) && described.visible {
+            self.spinner_visible = true;
+        }
         self.accessibility.push(described);
+        // The label and the track form one accessible and interactive control.
+        if matches!(view.kind, NodeKind::SwitchRow { .. }) {
+            return;
+        }
         for (child_index, (child, child_layout)) in
             view.children.iter().zip(layout.children.iter()).enumerate()
         {
-            self.collect(child, child_layout, id.0, child_index, rect.x, rect.y);
+            self.collect(
+                child,
+                child_layout,
+                id.0,
+                child_index,
+                Point {
+                    x: rect.x,
+                    y: rect.y,
+                },
+                parent_disabled || view.disabled,
+            );
         }
     }
 
@@ -914,17 +1021,27 @@ impl<M> Ui<M> {
         let mut checked = None;
         let mut enabled = !view.disabled;
         match &view.kind {
-            NodeKind::Container => {}
+            NodeKind::Container | NodeKind::Card => {}
             NodeKind::Text { text, .. } => {
                 role = AccessibilityRole::Text;
                 default_name = text.clone();
             }
-            NodeKind::Button { label, action, .. } => {
-                role = AccessibilityRole::Button;
+            NodeKind::Progress(position) => {
+                role = AccessibilityRole::Progress;
+                numeric_value = *position;
+                value = position.map(|part| format!("{:.0}%", part * 100.0));
+            }
+            NodeKind::Button {
+                label,
+                action,
+                semantic,
+                ..
+            } => {
+                role = *semantic;
                 default_name = label.clone();
                 enabled = !view.disabled && action.is_some();
             }
-            NodeKind::Switch { value: on, action } => {
+            NodeKind::Switch { value: on, action } | NodeKind::SwitchRow { value: on, action } => {
                 role = AccessibilityRole::Switch;
                 default_name = key.clone().unwrap_or_default();
                 checked = Some(*on);
@@ -1063,7 +1180,7 @@ impl<M> Ui<M> {
         self.scroll_y = 0.0;
         self.scroll_max = 0.0;
         self.paint_layout(
-            view, layout, target, fonts, palette, viewport, origin_x, origin_y, 0.0,
+            view, layout, target, fonts, palette, viewport, origin_x, origin_y,
         );
     }
 
@@ -1086,15 +1203,7 @@ impl<M> Ui<M> {
         self.scroll_max = (layout.rect.h - viewport.height).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.scroll_max);
         self.paint_layout(
-            view,
-            layout,
-            target,
-            fonts,
-            palette,
-            viewport,
-            origin_x,
-            origin_y,
-            self.scroll_y,
+            view, layout, target, fonts, palette, viewport, origin_x, origin_y,
         );
         self.scroll_max
     }
@@ -1110,14 +1219,25 @@ impl<M> Ui<M> {
         viewport: Size2,
         origin_x: f32,
         origin_y: f32,
-        scroll_y: f32,
     ) {
         let clip = Rect::new(origin_x, origin_y, viewport.width, viewport.height);
-        let content_y = origin_y - scroll_y;
-        self.hit_clip = Some(clip);
-        self.prepare(view, &layout, origin_x, content_y);
+        self.prepare_viewport(view, &layout, clip);
+        self.draw_layout(view, layout, target, fonts, palette, clip);
+    }
+
+    pub(crate) fn draw_layout(
+        &mut self,
+        view: &View<M>,
+        layout: LayoutBox,
+        target: &ID2D1HwndRenderTarget,
+        fonts: &Fonts,
+        palette: Palette,
+        clip: Rect,
+    ) {
+        let content_y = clip.y - self.scroll_y;
         self.prepared_at = paint::meter_stamp();
         let mut context = DrawContext {
+            parent_disabled: false,
             target,
             fonts,
             palette,
@@ -1132,7 +1252,7 @@ impl<M> Ui<M> {
             ROOT_SEED,
             0,
             Point {
-                x: origin_x,
+                x: clip.x,
                 y: content_y,
             },
             &mut context,
@@ -1169,18 +1289,32 @@ impl<M> Ui<M> {
         origin: Point,
         context: &mut DrawContext<'_>,
     ) {
+        if view.opacity == 0.0 {
+            return;
+        }
         let target = context.target;
+        let _opacity = paint::opacity_layer(target, view.opacity);
+        let inactive = context.parent_disabled || view.disabled;
         let fonts = context.fonts;
         let palette = context.palette;
         let id = NodeId::child(parent, index, view.key.as_deref());
         let rect = Rect::new(
             origin.x + layout.rect.x,
-            origin.y + layout.rect.y,
+            origin.y + layout.rect.y + view.offset_y,
             layout.rect.w,
             layout.rect.h,
         );
         match &view.kind {
             NodeKind::Container => {}
+            NodeKind::Card => widgets::card_background(target, rect, &palette),
+            NodeKind::Progress(value) => {
+                if self
+                    .hit_clip
+                    .is_none_or(|clip| intersect(rect, clip).is_some())
+                {
+                    widgets::progress_indicator(target, rect, &palette, *value, self.spinner_phase);
+                }
+            }
             NodeKind::Text { text, role } => {
                 let format = match role {
                     FontRole::Title => &fonts.title,
@@ -1198,6 +1332,7 @@ impl<M> Ui<M> {
                 label,
                 role,
                 action,
+                ..
             } => {
                 if view.children.is_empty()
                     && self
@@ -1206,7 +1341,7 @@ impl<M> Ui<M> {
                 {
                     return;
                 }
-                let disabled = view.disabled || action.is_none();
+                let disabled = inactive || action.is_none();
                 let visual = self.visual(id, disabled);
                 let mut scratch = Vec::new();
                 let mut paint = widgets::Paint {
@@ -1217,8 +1352,8 @@ impl<M> Ui<M> {
                 };
                 widgets::button(&mut paint, rect, label, *role, visual, None);
             }
-            NodeKind::Switch { value, action } => {
-                let disabled = view.disabled || action.is_none();
+            NodeKind::Switch { value, action } | NodeKind::SwitchRow { value, action } => {
+                let disabled = inactive || action.is_none();
                 let visual = self.visual(id, disabled);
                 let knob = if disabled {
                     if *value {
@@ -1236,10 +1371,16 @@ impl<M> Ui<M> {
                     palette,
                     hits: &mut scratch,
                 };
-                widgets::switch(&mut paint, rect, knob, visual, None);
+                let track = if matches!(view.kind, NodeKind::SwitchRow { .. }) {
+                    let slot = layout.children[1].rect;
+                    Rect::new(rect.x + slot.x, rect.y + slot.y, slot.w, slot.h)
+                } else {
+                    rect
+                };
+                widgets::switch(&mut paint, track, knob, visual, None);
             }
             NodeKind::Slider { value, on_change } => {
-                let disabled = view.disabled || on_change.is_none();
+                let disabled = inactive || on_change.is_none();
                 let visual = self.visual(id, disabled);
                 let shown = if disabled {
                     value.clamp(0.0, 1.0)
@@ -1261,7 +1402,7 @@ impl<M> Ui<M> {
                 on_change,
                 ..
             } => {
-                let disabled = view.disabled || on_change.is_none();
+                let disabled = inactive || on_change.is_none();
                 let visual = self.visual(id, disabled);
                 let editing = !disabled && self.focus == Some(id);
                 let caret = editing.then(|| {
@@ -1345,7 +1486,7 @@ impl<M> Ui<M> {
                 placeholder,
                 on_change,
             } => {
-                let disabled = view.disabled || on_change.is_none();
+                let disabled = inactive || on_change.is_none();
                 let visual = self.visual(id, disabled);
                 let editing = !disabled && self.focus == Some(id);
                 let mut scratch = Vec::new();
@@ -1356,7 +1497,6 @@ impl<M> Ui<M> {
                     hits: &mut scratch,
                 };
                 let edit = self.text_edits.entry(id).or_default();
-                edit.set_bounds(rect);
                 let mut preview = self
                     .preedit
                     .as_ref()
@@ -1401,7 +1541,7 @@ impl<M> Ui<M> {
                         rect = position;
                     }
                 }
-                let disabled = view.disabled || action.is_none();
+                let disabled = inactive || action.is_none();
                 let visual = self.visual(id, disabled);
                 let mut scratch = Vec::new();
                 let mut paint = widgets::Paint {
@@ -1414,6 +1554,7 @@ impl<M> Ui<M> {
             }
             NodeKind::Divider => paint::fill(target, rect, 0.0, palette.line, 1.0),
         }
+        let previous = std::mem::replace(&mut context.parent_disabled, inactive);
         for (child_index, (child, child_layout)) in
             view.children.iter().zip(layout.children.iter()).enumerate()
         {
@@ -1429,6 +1570,7 @@ impl<M> Ui<M> {
                 context,
             );
         }
+        context.parent_disabled = previous;
     }
 
     #[cfg(test)]
@@ -1485,6 +1627,11 @@ impl<M: Clone> Ui<M> {
             key: entry.key.clone(),
             message,
         });
+        // The option disappears when the application closes its list.
+        if let Some(header) = self.option_header(id) {
+            self.reveal_focus(header);
+            self.set_focus(Some(header));
+        }
     }
 
     /// End capture without activating a control when a page is hidden or covered.
@@ -1833,6 +1980,9 @@ impl<M: Clone> Ui<M> {
         const UP: u16 = 0x26;
         const RIGHT: u16 = 0x27;
         const DOWN: u16 = 0x28;
+        if matches!(vk, ESCAPE | LEFT | RIGHT | UP | DOWN) && self.choice_key(vk) {
+            return true;
+        }
         if vk == TAB {
             if self.focus_order.is_empty() {
                 return false;

@@ -9,9 +9,27 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 const CF_UNICODETEXT: u32 = 13;
 const MAX_TEXT_UNITS: usize = 200_000;
 
+thread_local! {
+    // Library tests never touch the desktop clipboard. Downstream TestApp
+    // instances supply a separate buffer for each simulated window.
+    pub(crate) static MEMORY: std::cell::RefCell<Option<String>> = const {
+        std::cell::RefCell::new(if cfg!(test) { Some(String::new()) } else { None })
+    };
+}
+
 /// Copy `text` to the clipboard as CF_UNICODETEXT. Returns false when the
 /// clipboard could not be opened or the data could not be set.
 pub fn copy(text: &str) -> bool {
+    if MEMORY.with(|slot| {
+        if let Some(buffer) = slot.borrow_mut().as_mut() {
+            text.clone_into(buffer);
+            true
+        } else {
+            false
+        }
+    }) {
+        return true;
+    }
     let Some(_clipboard) = ClipboardGuard::open() else {
         return false;
     };
@@ -44,6 +62,9 @@ pub fn copy(text: &str) -> bool {
 
 /// Read the clipboard's CF_UNICODETEXT text. Returns None when absent or empty.
 pub fn text() -> Option<String> {
+    if let Some(text) = MEMORY.with(|slot| slot.borrow().clone()) {
+        return (!text.is_empty()).then_some(text);
+    }
     let _clipboard = ClipboardGuard::open()?;
     // SAFETY: the clipboard is open on this thread; a missing entry is reported
     // as an error instead of a dangling handle.

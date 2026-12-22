@@ -41,5 +41,8 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Headless example tests
+        run: cargo test --examples
+
       - name: Release build
         run: cargo build --release

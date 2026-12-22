@@ -1,0 +1,126 @@
+use super::tasks::Tasks;
+use crate::ThemeMode;
+use std::future::Future;
+use std::time::Duration;
+
+/// A two-button modal. Each action can emit one application message.
+pub struct Dialog<M> {
+    pub(super) title: String,
+    pub(super) description: String,
+    pub(super) confirm: (String, Option<M>),
+    pub(super) cancel: (String, Option<M>),
+    pub(super) danger: bool,
+}
+
+impl<M> Dialog<M> {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            description: String::new(),
+            confirm: ("确定".into(), None),
+            cancel: ("取消".into(), None),
+            danger: false,
+        }
+    }
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = text.into();
+        self
+    }
+    pub fn confirm(mut self, label: impl Into<String>, message: M) -> Self {
+        self.confirm = (label.into(), Some(message));
+        self
+    }
+    pub fn cancel(mut self, label: impl Into<String>, message: M) -> Self {
+        self.cancel = (label.into(), Some(message));
+        self
+    }
+    /// Use danger styling and give Cancel initial focus.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+}
+
+pub(super) enum Command<M> {
+    Title(String),
+    Minimize,
+    Close,
+    Redraw,
+    Theme(ThemeMode),
+    Accent([u8; 3]),
+    Focus(String),
+    Scroll(String),
+    Toast(String, Duration),
+    Dialog(Dialog<M>),
+}
+
+/// UI commands available during [`super::App::update_with`].
+/// Commands are applied after the callback returns.
+pub struct Context<M> {
+    pub(super) commands: Vec<Command<M>>,
+    pub(super) hwnd: isize,
+    pub(super) tasks: Tasks<M>,
+}
+
+impl<M> Context<M> {
+    pub(super) fn new() -> Self {
+        Self {
+            commands: Vec::new(),
+            hwnd: 0,
+            tasks: Tasks::new(),
+        }
+    }
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.commands.push(Command::Title(title.into()));
+    }
+    pub fn minimize(&mut self) {
+        self.commands.push(Command::Minimize);
+    }
+    pub fn close(&mut self) {
+        self.commands.push(Command::Close);
+    }
+    pub fn request_redraw(&mut self) {
+        self.commands.push(Command::Redraw);
+    }
+    pub fn set_theme(&mut self, mode: ThemeMode) {
+        self.commands.push(Command::Theme(mode));
+    }
+    pub fn set_accent(&mut self, accent: [u8; 3]) {
+        self.commands.push(Command::Accent(accent));
+    }
+    /// Focus an enabled control in the next layout, revealing it if needed.
+    pub fn focus(&mut self, key: impl Into<String>) {
+        self.commands.push(Command::Focus(key.into()));
+    }
+    /// Reveal a keyed view without changing keyboard focus.
+    pub fn scroll_to(&mut self, key: impl Into<String>) {
+        self.commands.push(Command::Scroll(key.into()));
+    }
+    /// Show a status for three seconds. New status messages replace old ones.
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast_for(text, Duration::from_secs(3));
+    }
+    pub fn toast_for(&mut self, text: impl Into<String>, duration: Duration) {
+        self.commands.push(Command::Toast(text.into(), duration));
+    }
+    pub fn dialog(&mut self, dialog: Dialog<M>) {
+        self.commands.push(Command::Dialog(dialog));
+    }
+}
+
+impl<M: Send + 'static> Context<M> {
+    /// Run blocking work on a dedicated thread. The returned message is
+    /// delivered on the UI thread if the window is still alive.
+    pub fn spawn(&self, job: impl FnOnce() -> M + Send + 'static) -> std::io::Result<()> {
+        self.spawn_async(async move { job() })
+    }
+
+    /// Run a self-contained future on a background thread. No async I/O
+    /// runtime is installed. Pending futures are woken and dropped on close.
+    pub fn spawn_async(
+        &self,
+        future: impl Future<Output = M> + Send + 'static,
+    ) -> std::io::Result<()> {
+        self.tasks.start(self.hwnd, future)
+    }
+}

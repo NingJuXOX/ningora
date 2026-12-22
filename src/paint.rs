@@ -942,6 +942,41 @@ fn estimate_width(value: &str, index: usize) -> f32 {
         .sum()
 }
 
+pub(crate) struct OpacityLayer<'a>(&'a ID2D1HwndRenderTarget);
+
+impl Drop for OpacityLayer<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the guard is created only after a matching PushLayer.
+        unsafe { self.0.PopLayer() };
+    }
+}
+
+pub(crate) fn opacity_layer(
+    target: &ID2D1HwndRenderTarget,
+    opacity: f32,
+) -> Option<OpacityLayer<'_>> {
+    use windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS;
+    if opacity >= 1.0 {
+        return None;
+    }
+    // A child may extend outside its parent (shadows or translated content).
+    // Direct2D intersects these bounds with the existing viewport clip.
+    let params = D2D1_LAYER_PARAMETERS {
+        contentBounds: D2D_RECT_F {
+            left: -f32::MAX,
+            top: -f32::MAX,
+            right: f32::MAX,
+            bottom: f32::MAX,
+        },
+        opacity,
+        ..Default::default()
+    };
+    // SAFETY: params has no mask or brush. Windows 8+ allocates a temporary
+    // layer when passed None. The guard balances the push even on early return.
+    unsafe { target.PushLayer(&params, None) };
+    Some(OpacityLayer(target))
+}
+
 pub fn clip_push(target: &ID2D1HwndRenderTarget, rect: Rect) {
     let area = rect_f(rect);
     // SAFETY: paired with clip_pop on the same target in the same frame.

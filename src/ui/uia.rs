@@ -135,6 +135,9 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
         R::Dialog => Role::Dialog,
         R::Status => Role::Status,
         R::Tab => Role::Tab,
+        R::Disclosure { .. } => Role::Button,
+        R::Option => Role::ListBoxOption,
+        R::Progress => Role::ProgressIndicator,
         R::Switch => Role::CheckBox,
         R::Slider => Role::Slider,
         R::TextInput => Role::TextInput,
@@ -144,6 +147,9 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
         R::Custom => Role::GenericContainer,
     };
     let mut node = Node::new(role);
+    if let R::Disclosure { expanded } = snapshot.role {
+        node.set_expanded(expanded);
+    }
     if snapshot.role == R::Dialog {
         node.set_modal();
     }
@@ -174,7 +180,9 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
         node.set_numeric_value(f64::from(number));
         node.set_min_numeric_value(0.0);
         node.set_max_numeric_value(1.0);
-        node.set_numeric_value_step(0.05);
+        if snapshot.role == R::Slider {
+            node.set_numeric_value_step(0.05);
+        }
     }
     if let Some(checked) = snapshot.checked {
         node.set_toggled(Toggled::from(checked));
@@ -185,16 +193,17 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
     if !snapshot.enabled {
         node.set_disabled();
     }
-    let focusable = matches!(
+    let clickable = matches!(
         snapshot.role,
-        R::Button | R::Tab | R::Switch | R::Slider | R::TextInput | R::TextArea
+        R::Button | R::Tab | R::Switch | R::Disclosure { .. } | R::Option
     );
+    let focusable = clickable || matches!(snapshot.role, R::Slider | R::TextInput | R::TextArea);
     if snapshot.focused || (snapshot.enabled && focusable) {
         node.add_action(Action::Focus);
     }
     // AccessKit maps Select on a selected TabItem to Click. Button keeps
     // Invoke; Tab deliberately exposes SelectionItem for selected state.
-    if snapshot.enabled && matches!(snapshot.role, R::Button | R::Tab | R::Switch) {
+    if snapshot.enabled && clickable {
         node.add_action(Action::Click);
     }
     if snapshot.enabled && matches!(snapshot.role, R::Slider) {
@@ -363,6 +372,26 @@ mod tests {
         let mut activation = published;
         let initial = ActivationHandler::request_initial_tree(&mut activation);
         assert!(initial.is_some_and(|tree| tree.tree.is_some()));
+    }
+
+    #[test]
+    fn progress_and_inline_select_expose_read_only_values_and_choice_state() {
+        let mut bar = snapshot(22, None, AccessibilityRole::Progress);
+        bar.numeric_value = Some(0.4);
+        let node = describe(&bar, 1.0);
+        assert_eq!(node.role(), Role::ProgressIndicator);
+        assert!(!node.supports_action(Action::SetValue));
+        assert!(!node.supports_action(Action::Focus));
+        let button = snapshot(23, None, AccessibilityRole::Disclosure { expanded: true });
+        let node = describe(&button, 1.0);
+        assert_eq!(node.is_expanded(), Some(true));
+        assert!(node.supports_action(Action::Click));
+        let mut option = snapshot(24, None, AccessibilityRole::Option);
+        option.selected = Some(true);
+        let node = describe(&option, 1.0);
+        assert_eq!(node.role(), Role::ListBoxOption);
+        assert_eq!(node.is_selected(), Some(true));
+        assert!(node.supports_action(Action::Click));
     }
 
     #[test]

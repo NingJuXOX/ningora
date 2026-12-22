@@ -6,6 +6,48 @@ use crate::interact::{Glyph, HotKind, LinkState, StatusKind, Visual};
 use crate::paint;
 use crate::theme::{level_color, CARD_RADIUS, CONTROL_RADIUS};
 
+/// Read-only progress. Indeterminate indicators share the visible page's clock.
+pub(crate) fn progress_indicator(
+    target: &windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget,
+    rect: Rect,
+    palette: &crate::theme::Palette,
+    value: Option<f32>,
+    phase: f32,
+) {
+    if let Some(fraction) = value {
+        let height = rect.h.min(6.0);
+        let track = Rect::new(rect.x, rect.center().1 - height * 0.5, rect.w, height);
+        paint::fill(target, track, height * 0.5, palette.line, 1.0);
+        let width = track.w * fraction;
+        if width > 0.0 {
+            paint::fill(
+                target,
+                Rect { w: width, ..track },
+                width.min(height) * 0.5,
+                palette.accent,
+                1.0,
+            );
+        }
+    } else {
+        let (x, y) = rect.center();
+        let size = rect.w.min(rect.h).min(24.0);
+        let dot = size * 0.075;
+        for i in 0..8 {
+            let angle = (phase - i as f32 / 12.0) * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            paint::ellipse(
+                target,
+                x + cos * size * 0.4,
+                y + sin * size * 0.4,
+                dot,
+                dot,
+                palette.accent,
+                1.0 - i as f32 * 0.11,
+            );
+        }
+    }
+}
+
 pub fn battery_indicator(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
     let body = Rect::new(rect.x + 4.0, rect.y + rect.h * 0.5 - 10.0, 36.0, 20.0);
     let nub = Rect::new(body.right() + 1.0, body.y + 6.0, 3.0, 8.0);
@@ -362,17 +404,18 @@ pub fn device_card(
     paint.hit(id, rect, visual, HotKind::Click);
 }
 
+pub(crate) fn card_background(
+    target: &windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget,
+    rect: Rect,
+    palette: &crate::theme::Palette,
+) {
+    paint::shadow(target, rect, CARD_RADIUS, palette);
+    paint::fill(target, rect, CARD_RADIUS, palette.card, 1.0);
+    paint::stroke(target, rect, CARD_RADIUS, palette.line, 1.0, 1.0);
+}
+
 pub fn card(paint: &mut Paint<'_>, rect: Rect, title: &str, body: &str) {
-    paint::shadow(paint.target, rect, CARD_RADIUS, &paint.palette);
-    paint::fill(paint.target, rect, CARD_RADIUS, paint.palette.card, 1.0);
-    paint::stroke(
-        paint.target,
-        rect,
-        CARD_RADIUS,
-        paint.palette.line,
-        1.0,
-        1.0,
-    );
+    card_background(paint.target, rect, &paint.palette);
     paint::text(
         paint.target,
         &paint.fonts.section,

@@ -272,6 +272,7 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
     PACER.with(|slot| *slot.borrow_mut() = Some(pacer));
     let render_dpi = window_dpi(hwnd);
     scene.set_dpi(render_dpi);
+    let dark_frame = scene.dark_caption();
     APP.with(|slot| {
         *slot.borrow_mut() = Some(App {
             scene: Some(scene),
@@ -282,16 +283,16 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
             last_tick: Instant::now(),
             tracking: false,
             pointer_dirty: false,
-            dark_frame: false,
+            dark_frame,
             design,
             uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
         });
     });
+    apply_frame(hwnd, dark_frame);
     // SAFETY: the window was just created on this thread.
     let shown = unsafe { ShowWindow(hwnd, SW_SHOW) };
     let _visible = shown.as_bool();
     apply_dpi(hwnd, design, render_dpi, None);
-    apply_frame(hwnd, !system_light());
     pump()
 }
 
@@ -474,6 +475,31 @@ fn flush_scene() {
     }
 }
 
+/// Apply deferred operations only from Scene::flush, outside the host borrow.
+pub(crate) fn window_commands(raw: isize, title: Option<&str>, minimize: bool, close: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowTextW, SC_MINIMIZE, WM_CLOSE, WM_SYSCOMMAND,
+    };
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    if let Some(title) = title {
+        let text = wide(title);
+        // SAFETY: the title is NUL-terminated and lives through the synchronous call.
+        let _updated = unsafe { SetWindowTextW(hwnd, PCWSTR(text.as_ptr())) };
+    }
+    if close || minimize {
+        let (message, command) = if close {
+            (WM_CLOSE, 0)
+        } else {
+            (WM_SYSCOMMAND, SC_MINIMIZE as usize)
+        };
+        // SAFETY: the host owns this HWND and the message carries no pointers.
+        let _posted = unsafe { PostMessageW(hwnd, message, WPARAM(command), LPARAM(0)) };
+    }
+}
+
 fn outer_size(dip_w: f32, dip_h: f32, dpi: u32) -> (i32, i32) {
     let mut rect = RECT {
         left: 0,
@@ -497,8 +523,9 @@ fn outer_size(dip_w: f32, dip_h: f32, dpi: u32) -> (i32, i32) {
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     // SAFETY: reads a global screen metric; the call takes no pointers.
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    width = width.min(screen_w - 48).max(640);
-    height = height.min(screen_h - 64).max(480);
+    // WM_GETMINMAXINFO applies the scene's own minimum tracking size.
+    width = width.min(screen_w - 48).max(1);
+    height = height.min(screen_h - 64).max(1);
     (width, height)
 }
 
@@ -677,13 +704,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: queries the dpi of a window this module created.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi = if dpi >= 96 { dpi } else { 96 };
-        let (width, height) = APP.with(|slot| {
+        let Some((width, height)) = APP.with(|slot| {
             slot.borrow()
                 .as_ref()
                 .and_then(|app| app.scene.as_ref())
                 .map(|scene| scene.min_size())
-                .unwrap_or((720.0, 480.0))
-        });
+        }) else {
+            // SAFETY: before the scene is attached, use the system's default limits.
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        };
         let info = lparam.0 as *mut MINMAXINFO;
         if !info.is_null() {
             // SAFETY: Windows passes a valid MINMAXINFO for this message on this thread.
@@ -1126,6 +1155,10 @@ fn tick(hwnd: HWND) {
 fn invalidate(hwnd: HWND) {
     // SAFETY: a null rect invalidates the whole client area.
     let _marked = unsafe { InvalidateRect(hwnd, None, false) };
+    arm_beat();
+}
+
+fn arm_beat() {
     PACER.with(|slot| {
         if let Some(pacer) = slot.borrow().as_ref() {
             if !pacer.armed.get() {
@@ -1228,6 +1261,11 @@ fn paint_window(hwnd: HWND) {
         }
         if let Some(scene) = app.scene.as_mut() {
             scene.sync_caption(hwnd.0 as isize);
+            // Rebuilding the view can start a new motion after the previous
+            // beat has already fired. Only schedule, never repaint recursively.
+            if scene.wants_frames() {
+                arm_beat();
+            }
         }
         (
             presented.is_some_and(|at| {
