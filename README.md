@@ -20,13 +20,15 @@ cargo run --locked --bin ningora-gallery
 
 ## 在自己的项目中使用
 
-本文对应当前源码。**`v0.3.0` 标签尚未包含 `App` 和下面的测试接口**，即使本地 `Cargo.toml` 显示相同版本号，也要检查实际检出的代码。
+`v0.4.0` 标签已包含 `App` 和下面的无窗口测试接口；也可直接从 [Releases](https://github.com/NingJuXOX/ningora/releases/latest) 下载 `ningora-gallery-0.4.0-x64.exe` 体验展示页。
 
-假设 `ningora` 和你的应用 `demo` 位于同一目录下，在 `demo/Cargo.toml` 的 `[dependencies]` 中加入这一行。
+在应用的 `Cargo.toml` 的 `[dependencies]` 中加入这一行：
 
 ```toml
-ningora = { path = "../ningora" }
+ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.4.0" }
 ```
+
+如果正在本地联调，也可临时改用 `ningora = { path = "../ningora" }`。
 
 将下面的代码保存到 `demo/src/main.rs`。在 `demo` 目录执行 `cargo run` 打开窗口，执行 `cargo test` 验证同一套交互。
 
@@ -118,13 +120,13 @@ cargo test --locked --examples
 
 ## 按需选择功能
 
-默认启用 `text-area` 和 `dialog`。如果应用只需要确认弹窗，可以把依赖行改成下面这样。
+默认启用 `text-area`、`dialog` 和 `virtual-list`。如果应用只需要确认弹窗，可以把依赖行改成下面这样。
 
 ```toml
-ningora = { path = "../ningora", default-features = false, features = ["dialog"] }
+ningora = { git = "https://github.com/NingJuXOX/ningora", tag = "v0.4.0", default-features = false, features = ["dialog"] }
 ```
 
-`text-area` 提供声明式多行编辑，`dialog` 提供应用层弹窗。关闭两项后仍可使用单行输入、IME、Windows UI Automation、动画和 Toast。[功能对照表](docs/size-features.md) 列出了不同示例的依赖与实测体积。
+`text-area` 提供声明式多行编辑，`dialog` 提供应用层弹窗，`virtual-list` 提供虚拟列表。关闭这三项后仍可使用单行输入、IME、Windows UI Automation、动画和 Toast。另有四个按需开启的可选特性：`device-widgets`（设备电量卡片等组件）、`file-dialog`（系统文件对话框）、`file-drop`（文件拖放）和 `backdrop`（背景材质）。[功能对照表](docs/size-features.md) 列出了不同示例的依赖与实测体积。
 
 要比较编译选项对同一个程序的影响，可在库根目录将计数器编译到两个不同目录。
 
