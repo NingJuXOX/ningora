@@ -9,10 +9,15 @@ pub struct Dialog<M> {
     // dialog payload impossible to construct without the feature.
     #[cfg(not(feature = "dialog"))]
     _unavailable: std::convert::Infallible,
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     pub(super) title: String,
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     pub(super) description: String,
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     pub(super) confirm: (String, Option<M>),
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     pub(super) cancel: (String, Option<M>),
+    #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     pub(super) danger: bool,
 }
 

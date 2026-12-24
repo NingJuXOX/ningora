@@ -8,9 +8,10 @@ publish = false
 description = "Ningora — Windows D2D/DirectWrite immediate-mode Fluent UI component library."
 
 [features]
-default = ["text-area", "dialog"]
+default = ["text-area", "dialog", "virtual-list"]
 text-area = []
 dialog = []
+virtual-list = []
 device-widgets = []
 
 [[example]]
@@ -24,6 +25,10 @@ required-features = ["dialog"]
 [[example]]
 name = "effects"
 required-features = ["text-area", "dialog"]
+
+[[example]]
+name = "layout"
+required-features = ["virtual-list"]
 
 [[bin]]
 name = "ningora-gallery"

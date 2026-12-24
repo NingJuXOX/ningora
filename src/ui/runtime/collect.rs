@@ -91,18 +91,6 @@ impl<M> Ui<M> {
         }
     }
 
-    pub(crate) fn prepare_overlay(
-        &mut self,
-        view: &View<M>,
-        layout: &LayoutBox,
-        clip: Rect,
-        meter: &dyn TextMeasure,
-    ) {
-        self.scroll_max = (layout.rect.h - clip.h).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, self.scroll_max);
-        self.prepare_viewport(view, layout, clip, meter);
-    }
-
     /// Build the layout, then sync the hit table and animation goals. `paint`
     /// calls this before drawing; tests call it without a Direct2D target.
     pub(super) fn prepare(
@@ -121,6 +109,7 @@ impl<M> Ui<M> {
         self.scroll_area_order.clear();
         self.scroll_area_keys.clear();
         self.control_scroll_parent.clear();
+        #[cfg(feature = "virtual-list")]
         self.virtual_lists.clear();
         self.text_caret = None;
         self.spinner_visible = false;
@@ -349,7 +338,7 @@ impl<M> Ui<M> {
         self.scroll_areas.retain(|id, _| live_areas.contains(id));
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::only_used_in_recursion)]
     fn collect<'a>(
         &mut self,
         view: &'a View<M>,
@@ -518,6 +507,7 @@ impl<M> Ui<M> {
             return;
         }
 
+        #[cfg(feature = "virtual-list")]
         if let NodeKind::VirtualList {
             count,
             item_height,
@@ -837,8 +827,9 @@ impl<M> Ui<M> {
             NodeKind::Container
             | NodeKind::Card
             | NodeKind::Popover { .. }
-            | NodeKind::ScrollArea
-            | NodeKind::VirtualList { .. } => {}
+            | NodeKind::ScrollArea => {}
+            #[cfg(feature = "virtual-list")]
+            NodeKind::VirtualList { .. } => {}
             #[cfg(feature = "dialog")]
             NodeKind::Modal { .. } => {}
             NodeKind::Image { .. } => {

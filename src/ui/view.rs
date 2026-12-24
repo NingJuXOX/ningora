@@ -31,6 +31,7 @@ macro_rules! column {
 }
 
 pub(super) type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>, Rect, Visual)>;
+#[cfg(feature = "virtual-list")]
 pub(super) type VirtualRowBuilder<M> = Rc<dyn Fn(usize) -> View<M>>;
 
 /// Semantic colour tone for [`View::badge`].
@@ -151,6 +152,7 @@ pub(crate) enum NodeKind<M> {
         content: Option<Box<View<M>>>,
     },
     ScrollArea,
+    #[cfg(feature = "virtual-list")]
     VirtualList {
         count: usize,
         item_height: f32,
@@ -282,6 +284,7 @@ impl<M> View<M> {
     }
     /// Virtualized vertical list. Only rows overlapping the visible viewport
     /// (plus a small overscan buffer) are built, laid out, and painted.
+    #[cfg(feature = "virtual-list")]
     pub fn virtual_list(
         count: usize,
         item_height: f32,
@@ -808,10 +811,17 @@ impl<M> LayoutElement for View<M> {
         }
     }
     fn scrolls_y(&self) -> bool {
-        matches!(
-            self.kind,
-            NodeKind::ScrollArea | NodeKind::VirtualList { .. }
-        )
+        #[cfg(feature = "virtual-list")]
+        {
+            matches!(
+                self.kind,
+                NodeKind::ScrollArea | NodeKind::VirtualList { .. }
+            )
+        }
+        #[cfg(not(feature = "virtual-list"))]
+        {
+            matches!(self.kind, NodeKind::ScrollArea)
+        }
     }
     fn style(&self) -> &Style {
         &self.style
@@ -883,7 +893,9 @@ impl<M> LayoutElement for View<M> {
             NodeKind::Popover { .. } => None,
             #[cfg(feature = "dialog")]
             NodeKind::Modal { .. } => None,
-            NodeKind::ScrollArea | NodeKind::VirtualList { .. } => None,
+            NodeKind::ScrollArea => None,
+            #[cfg(feature = "virtual-list")]
+            NodeKind::VirtualList { .. } => None,
             NodeKind::Custom { .. }
             | NodeKind::Container
             | NodeKind::Card

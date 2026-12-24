@@ -343,6 +343,7 @@ impl<M> Ui<M> {
                 }
                 return;
             }
+            #[cfg(feature = "virtual-list")]
             NodeKind::VirtualList { render_row, .. } => {
                 let state = self.scroll_areas.get(&id).copied();
                 let cached = self

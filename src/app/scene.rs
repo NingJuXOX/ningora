@@ -119,8 +119,8 @@ where
 
     fn dispatch(&mut self, handled: bool) -> bool {
         if let Some(modal) = self.modal_mut() {
-            if let Some(event) = modal.ui.take_events().into_iter().next() {
-                if let Some(msg) = modal.finish(event.message) {
+            if let Some(choice) = modal.core.take_choice() {
+                if let Some(msg) = modal.finish(choice) {
                     self.update(msg);
                 }
                 return true;
@@ -193,7 +193,7 @@ where
     ) -> crate::debug::DebugSnapshot<'_> {
         let nodes = self.accessibility();
         let (hovered, overlay) = if let Some(modal) = self.modal() {
-            (modal.ui.hovered(), modal.active_count())
+            (modal.core.hovered(), modal.active_count())
         } else {
             (
                 self.ui.hovered(),
@@ -300,7 +300,7 @@ where
     }
     fn hand_cursor(&self) -> bool {
         if let Some(modal) = self.modal() {
-            return !modal.closing && modal.ui.hovered_interactive();
+            return !modal.closing() && modal.core.hovered_interactive();
         }
         self.ui.hovered_interactive() && !self.ui.hovered_text()
     }
@@ -309,12 +309,12 @@ where
     }
     fn pointer_move(&mut self, x: f32, y: f32) -> bool {
         if let Some(modal) = self.modal_mut() {
-            if modal.closing {
+            if modal.closing() {
                 return false;
             }
-            let before = modal.ui.hovered();
-            modal.ui.pointer_move(x, y);
-            return modal.ui.hovered() != before;
+            let before = modal.core.hovered();
+            modal.core.pointer_move(x, y);
+            return modal.core.hovered() != before;
         }
         let before = self.ui.hovered();
         self.ui.pointer_move(x, y);
@@ -322,15 +322,15 @@ where
     }
     fn pointer_leave(&mut self) {
         if let Some(modal) = self.modal_mut() {
-            modal.ui.pointer_leave();
+            modal.core.pointer_leave();
         } else {
             self.ui.pointer_leave();
         }
     }
     fn pointer_down(&mut self, x: f32, y: f32) -> bool {
         if let Some(modal) = self.modal_mut() {
-            if !modal.closing {
-                modal.ui.pointer_down(x, y);
+            if !modal.closing() {
+                modal.core.pointer_down(x, y);
             }
             return true;
         }
@@ -339,8 +339,8 @@ where
     }
     fn pointer_up(&mut self, x: f32, y: f32) -> bool {
         if let Some(modal) = self.modal_mut() {
-            if !modal.closing {
-                modal.ui.pointer_up(x, y);
+            if !modal.closing() {
+                modal.core.pointer_up(x, y);
             }
             return self.dispatch(true);
         }
@@ -349,7 +349,7 @@ where
     }
     fn wheel(&mut self, delta: i32) {
         if let Some(modal) = self.modal_mut() {
-            modal.ui.wheel(delta, 48.0);
+            modal.core.wheel(delta, 48.0);
         } else {
             self.ui.wheel(delta, 48.0);
         }
@@ -363,7 +363,7 @@ where
             return true;
         }
         if let Some(modal) = self.modal_mut() {
-            if modal.closing {
+            if modal.closing() {
                 return true;
             }
             if vk == 0x1b {
@@ -373,9 +373,9 @@ where
                 return true;
             }
             if matches!(vk, 0x25..=0x28) {
-                modal.ui.key(9, vk <= 0x26);
+                modal.core.key(9, vk <= 0x26);
             } else {
-                modal.ui.key_with_modifiers(vk, shift, ctrl);
+                modal.core.key_with_modifiers(vk, shift, ctrl);
             }
             return self.dispatch(true);
         }
@@ -410,16 +410,16 @@ where
     }
     fn accessibility(&self) -> &[AccessibilityNode] {
         if let Some(modal) = self.modal() {
-            return modal.ui.accessibility();
+            return modal.core.accessibility();
         }
         self.ui.accessibility()
     }
     fn accessibility_action(&mut self, node: u64, action: &AccessibilityAction) -> bool {
         if let Some(modal) = self.modal_mut() {
-            if modal.closing {
+            if modal.closing() {
                 return false;
             }
-            let handled = modal.ui.accessibility_action(node, action.clone());
+            let handled = modal.core.accessibility_action(node, action.clone());
             return self.dispatch(handled);
         }
         let handled = self.ui.accessibility_action(node, action.clone());

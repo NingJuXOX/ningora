@@ -239,6 +239,7 @@ pub(super) struct ScrollAreaState {
     pub(super) content_h: f32,
 }
 
+#[cfg(feature = "virtual-list")]
 pub(super) struct VirtualListCache {
     pub(super) first: usize,
     pub(super) stride: f32,
@@ -294,6 +295,7 @@ pub struct Ui<M> {
     pub(super) scroll_area_order: Vec<NodeId>,
     pub(super) scroll_area_keys: HashMap<String, NodeId>,
     pub(super) control_scroll_parent: HashMap<NodeId, NodeId>,
+    #[cfg(feature = "virtual-list")]
     pub(super) virtual_lists: HashMap<NodeId, VirtualListCache>,
 }
 
@@ -339,6 +341,7 @@ impl<M> Ui<M> {
             scroll_area_order: Vec::new(),
             scroll_area_keys: HashMap::new(),
             control_scroll_parent: HashMap::new(),
+            #[cfg(feature = "virtual-list")]
             virtual_lists: HashMap::new(),
         }
     }

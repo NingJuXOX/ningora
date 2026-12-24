@@ -197,7 +197,7 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
     pub fn scroll_offset(&self) -> f32 {
         self.scene
             .modal()
-            .map_or_else(|| self.scene.ui.scroll_offset(), |m| m.ui.scroll_offset())
+            .map_or_else(|| self.scene.ui.scroll_offset(), |m| m.core.scroll_offset())
     }
     /// Look up a unique key in the currently active tree.
     pub fn node(&self, key: &str) -> Result<&AccessibilityNode> {
@@ -300,13 +300,13 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
         if !node.enabled {
             return Err(format!("{key:?} is disabled"));
         }
-        if self.scene.modal().is_some_and(|m| m.closing) {
+        if self.scene.modal().is_some_and(|m| m.closing()) {
             return Err("dialog is closing".into());
         }
         if !node.visible {
             self.apply(|s| {
                 if let Some(modal) = s.modal_mut() {
-                    modal.ui.request_target(key.to_owned(), false);
+                    modal.core.request_target(key.to_owned(), false);
                 } else {
                     s.ui.request_target(key.to_owned(), false);
                 }
@@ -314,7 +314,7 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
         }
         let id = self.node(key)?.id;
         let rect = match self.scene.modal() {
-            Some(modal) => modal.ui.hit_bounds(id),
+            Some(modal) => modal.core.hit_bounds(id),
             None => self.scene.ui.hit_bounds(id),
         }
         .ok_or_else(|| format!("{key:?} has no visible pointer target"))?;

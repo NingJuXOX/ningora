@@ -385,6 +385,7 @@ fn scroll_area_scrolls_locally_bubbles_at_edge_and_reveals_focus() -> ningora::R
     Ok(())
 }
 
+#[cfg(feature = "virtual-list")]
 #[test]
 fn virtual_list_only_builds_visible_rows_and_handles_scrolling_clicks() -> ningora::Result<()> {
     use std::cell::Cell;
