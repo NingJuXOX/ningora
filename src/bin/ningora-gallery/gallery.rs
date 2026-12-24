@@ -1,2219 +1,1374 @@
-//! Showcase page. It owns the theme, the clock, and every live value.
-//! Widgets only paint. That keeps hover, press, and focus in one place.
+//! Declarative showcase for Ningora v0.4.0 built purely with `App` + `View`.
+//! Also serves as a dogfooding testbed across default, lean, and full features.
 
-use ningora::anim::{
-    AnimationManager, Indicator, TrackId, CH_ARM, CH_REVEAL, CH_VALUE, KNOB, RAIL, REVEAL, TIP_ARM,
-};
-use ningora::frame::Scene;
-use ningora::geom::{place_popup, Rect};
-use ningora::interact::{
-    hit_at, sync_visual, visual_of, CheckMark, Glyph, Hot, HotKind, Role, Visual,
-};
-#[cfg(feature = "device-widgets")]
-use ningora::interact::{LinkState, StatusKind};
-use ningora::paint::{self, Fonts};
-use ningora::theme::{Theme, ThemeMode, ACCENTS};
-#[cfg(feature = "device-widgets")]
-use ningora::widgets::DeviceSample;
-use ningora::widgets::{self, caret_index, slider_value_at, MarkSide, Paint};
-use std::time::Instant;
-use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
+use ningora::prelude::*;
+use ningora::theme::ACCENTS;
+use ningora::widgets::color_choice;
+#[cfg(feature = "file-dialog")]
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
-pub const HEADER: f32 = 124.0;
-
-pub const THEME_SYSTEM: u32 = 1;
-pub const THEME_LIGHT: u32 = 2;
-pub const THEME_DARK: u32 = 3;
-pub const ACCENT_BASE: u32 = 10;
-pub const DPI_FOLLOW: u32 = 20;
-pub const DPI_100: u32 = 21;
-pub const DPI_125: u32 = 22;
-pub const DPI_150: u32 = 23;
-pub const DPI_175: u32 = 24;
-pub const DPI_200: u32 = 25;
-pub const BTN_SUBTLE: u32 = 40;
-pub const BTN_PRIMARY: u32 = 41;
-pub const BTN_DANGER: u32 = 42;
-pub const BTN_DISABLED: u32 = 43;
-pub const ICON_ADD: u32 = 50;
-pub const ICON_REFRESH: u32 = 51;
-pub const ICON_CLOSE: u32 = 52;
-pub const ICON_MORE: u32 = 53;
-pub const SWITCH: u32 = 60;
-pub const ROW_SWITCH: u32 = 61;
-pub const CHECK: u32 = 70;
-pub const SLIDER: u32 = 80;
-pub const TIP: u32 = 90;
-pub const TIP_PLATE: u32 = 91;
-pub const HEADER_PLATE: u32 = 92;
-pub const FIELD_NAME: u32 = 160;
-pub const FIELD_NOTE: u32 = 161;
-pub const NAV_BASE: u32 = 100;
-pub const NAV_ROW_BASE: u32 = 170;
-pub const MARK_START: u32 = 165;
-pub const MARK_END: u32 = 166;
-pub const OPEN_DIALOG: u32 = 110;
-pub const OPEN_POPOVER: u32 = 111;
-pub const OPEN_TOAST: u32 = 112;
-pub const DIALOG_OK: u32 = 120;
-pub const DIALOG_CANCEL: u32 = 121;
-pub const DIALOG_PLATE: u32 = 122;
-pub const POP_REFRESH: u32 = 130;
-pub const POP_DETAIL: u32 = 131;
-pub const POP_REMOVE: u32 = 132;
-pub const POP_PLATE: u32 = 133;
-#[cfg(feature = "device-widgets")]
-pub const DEVICE_BASE: u32 = 140;
-pub const NAV_PILL: u32 = 220;
-pub const DIALOG_TRACK: u32 = 221;
-pub const POP_TRACK: u32 = 222;
-pub const SCROLL: u32 = 300;
-pub const TOAST_BASE: u32 = 400;
-
-const LIVE: &[u32] = &[
-    THEME_SYSTEM,
-    THEME_LIGHT,
-    THEME_DARK,
-    10,
-    11,
-    12,
-    13,
-    14,
-    15,
-    DPI_FOLLOW,
-    DPI_100,
-    DPI_125,
-    DPI_150,
-    DPI_175,
-    DPI_200,
-    BTN_SUBTLE,
-    BTN_PRIMARY,
-    BTN_DANGER,
-    BTN_DISABLED,
-    ICON_ADD,
-    ICON_REFRESH,
-    ICON_CLOSE,
-    ICON_MORE,
-    SWITCH,
-    ROW_SWITCH,
-    CHECK,
-    SLIDER,
-    FIELD_NAME,
-    FIELD_NOTE,
-    TIP,
-    100,
-    101,
-    102,
-    MARK_START,
-    MARK_END,
-    170,
-    171,
-    172,
-    OPEN_DIALOG,
-    OPEN_POPOVER,
-    OPEN_TOAST,
-    DIALOG_OK,
-    DIALOG_CANCEL,
-    POP_REFRESH,
-    POP_DETAIL,
-    POP_REMOVE,
-    140,
-    141,
-    142,
-    143,
+const PAGES: [(Page, &str); 5] = [
+    (Page::Controls, "基础控件"),
+    (Page::Forms, "输入与表单"),
+    (Page::Layout, "布局与列表"),
+    (Page::Overlays, "浮层与动效"),
+    (Page::System, "窗口与系统"),
 ];
 
-const FOCUS_ORDER: &[u32] = &[
-    THEME_SYSTEM,
-    THEME_LIGHT,
-    THEME_DARK,
-    10,
-    11,
-    12,
-    13,
-    14,
-    15,
-    DPI_FOLLOW,
-    DPI_100,
-    DPI_125,
-    DPI_150,
-    DPI_175,
-    DPI_200,
-    BTN_SUBTLE,
-    BTN_PRIMARY,
-    BTN_DANGER,
-    ICON_ADD,
-    ICON_REFRESH,
-    ICON_CLOSE,
-    ICON_MORE,
-    SWITCH,
-    ROW_SWITCH,
-    CHECK,
-    SLIDER,
-    FIELD_NAME,
-    FIELD_NOTE,
-    TIP,
-    100,
-    101,
-    102,
-    MARK_START,
-    MARK_END,
-    170,
-    171,
-    172,
-    OPEN_DIALOG,
-    OPEN_POPOVER,
-    OPEN_TOAST,
-    #[cfg(feature = "device-widgets")]
-    140,
-    #[cfg(feature = "device-widgets")]
-    141,
-    #[cfg(feature = "device-widgets")]
-    142,
-    #[cfg(feature = "device-widgets")]
-    143,
-];
-
-#[cfg(feature = "device-widgets")]
-const DEVICES: [DeviceSample<'static>; 4] = [
-    DeviceSample {
-        name: "办公鼠标",
-        kind: Glyph::Mouse,
-        percent: Some(86),
-        charging: false,
-        status: StatusKind::Online,
-        selected: true,
-    },
-    DeviceSample {
-        name: "头戴耳机",
-        kind: Glyph::Headphone,
-        percent: Some(42),
-        charging: true,
-        status: StatusKind::Charging,
-        selected: false,
-    },
-    DeviceSample {
-        name: "机械键盘",
-        kind: Glyph::Keyboard,
-        percent: Some(12),
-        charging: false,
-        status: StatusKind::Sleep,
-        selected: false,
-    },
-    DeviceSample {
-        name: "手柄",
-        kind: Glyph::Gamepad,
-        percent: None,
-        charging: false,
-        status: StatusKind::Missing,
-        selected: false,
-    },
+const DENSITY_OPTIONS: [&str; 3] = ["紧凑", "标准", "宽松"];
+const FORMAT_OPTIONS: [&str; 3] = ["JSON", "CSV", "Markdown"];
+const TAGS: [&str; 8] = [
+    "Rust",
+    "Direct2D",
+    "DirectWrite",
+    "Fluent",
+    "Windows",
+    "IME",
+    "UIA",
+    "零 Panic",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DpiChoice {
-    Follow,
-    Fixed(u32),
+enum Page {
+    Controls,
+    Forms,
+    Layout,
+    Overlays,
+    System,
 }
 
-struct Toast {
-    id: u32,
-    text: String,
-    born: Instant,
-}
-
-/// Geometry every gallery section block needs: the left inset and width of the
-/// column, the current top offset, and the scroll window used to cull rows.
-#[derive(Clone, Copy)]
-struct Block {
-    x: f32,
-    y: f32,
-    w: f32,
-    top: f32,
-    bottom: f32,
-}
-
-impl Block {
-    /// Same column and scroll window, moved down to y.
-    fn at(self, y: f32) -> Self {
-        Self { y, ..self }
+impl Page {
+    fn index(self) -> usize {
+        match self {
+            Self::Controls => 0,
+            Self::Forms => 1,
+            Self::Layout => 2,
+            Self::Overlays => 3,
+            Self::System => 4,
+        }
     }
 
-    /// True when a row of h at content_y intersects the scroll window.
-    fn shows(&self, content_y: f32, h: f32, scroll: f32) -> bool {
-        let y = HEADER + content_y - scroll;
-        y + h >= self.top && y <= self.bottom
+    fn from_index(index: usize) -> Option<Self> {
+        PAGES.get(index).map(|(page, _)| *page)
     }
 }
 
-pub struct Gallery {
-    pub theme: Theme,
-    pub anim: AnimationManager,
-    pub dpi_choice: DpiChoice,
-    pub system_dpi: u32,
-    pub scroll: f32,
-    pub max_scroll: f32,
-    pointer_down: bool,
-    px: f32,
-    py: f32,
-    hover: Option<u32>,
-    press: Option<u32>,
-    focus: Option<u32>,
-    capture: Option<u32>,
-    scroll_grab: f32,
+#[derive(Clone, Debug)]
+enum Msg {
+    SelectPage(Page),
+    SetTheme(ThemeMode),
+    CycleTheme,
+    SetAccent([u8; 3]),
+    BumpAction,
+    TargetContextMenu,
+    TargetDoubleClick,
+    ToggleSwitch,
+    ToggleSwitchRow,
+    ToggleCheck,
+    CycleMixed,
+    PickDensity(usize),
+    SetProgress(f32),
+    ToggleSpinner,
+    EditName(String),
+    EditPort(String),
+    EditHex(String),
+    ApplyHexAccent,
+    #[cfg(feature = "text-area")]
+    EditNote(String),
+    ToggleSelect,
+    PickSelect(usize),
+    ToggleDropdown,
+    PickDropdown(usize),
+    ToggleEmptyPreview,
+    ToggleTag(usize),
+    #[cfg(feature = "virtual-list")]
+    SelectRow(usize),
+    SetImageFit(ImageFit),
+    TogglePopover,
+    ClosePopover,
+    PopoverAction(&'static str),
+    ToggleRevealCard,
+    TriggerToast,
+    StartJob,
+    JobFinished(usize),
+    #[cfg(feature = "dialog")]
+    ToggleModal,
+    #[cfg(feature = "dialog")]
+    CloseModal,
+    #[cfg(feature = "dialog")]
+    EditModalNote(String),
+    #[cfg(feature = "dialog")]
+    OpenDialog(bool),
+    #[cfg(feature = "dialog")]
+    DialogConfirmed(bool),
+    #[cfg(feature = "dialog")]
+    DialogCanceled,
+    OpenChildWindow,
+    UpdateWindowTitle,
+    MinimizeWindow,
+    #[cfg(feature = "file-dialog")]
+    OpenFile,
+    #[cfg(feature = "file-dialog")]
+    SaveFile,
+    #[cfg(feature = "file-dialog")]
+    PickFolder,
+    #[cfg(feature = "file-dialog")]
+    FilePicked(&'static str, Option<PathBuf>),
+    #[cfg(feature = "file-drop")]
+    FilesDropped(Vec<PathBuf>),
+}
+
+struct State {
+    page: Page,
+    theme_mode: ThemeMode,
+    accent: [u8; 3],
+    clicks: usize,
+    context_clicks: usize,
+    double_clicks: usize,
     switch_on: bool,
+    switch_row_on: bool,
     checked: bool,
-    slider: f32,
-    nav: usize,
-    nav_row: usize,
-    mark_end: bool,
-    dialog: bool,
-    popover: bool,
-    toasts: Vec<Toast>,
-    toast_seq: u32,
-    hits: Vec<Hot>,
-    anchors: Vec<(u32, Rect)>,
-    pulse_visible: bool,
-    keyboard_focus: bool,
-    tip_closing: bool,
-    tip_suppressed: bool,
-    view_w: f32,
-    view_h: f32,
+    tri_state: CheckMark,
+    density: usize,
+    progress: f32,
+    spinner_on: bool,
     name: String,
+    port: String,
+    hex_color: String,
+    #[cfg(feature = "text-area")]
     note: String,
-    caret_name: usize,
-    caret_note: usize,
-    indicator: Indicator,
-    indicator_row: Indicator,
-    now: Instant,
+    select_open: bool,
+    select_idx: usize,
+    dropdown_open: bool,
+    dropdown_idx: usize,
+    show_empty: bool,
+    selected_tags: [bool; TAGS.len()],
+    #[cfg(feature = "virtual-list")]
+    selected_row: Option<usize>,
+    preview_image: Option<ImageData>,
+    image_fit: ImageFit,
+    popover_open: bool,
+    reveal_shown: bool,
+    busy: bool,
+    jobs_done: usize,
+    #[cfg(feature = "dialog")]
+    modal_open: bool,
+    #[cfg(feature = "dialog")]
+    modal_note: String,
+    custom_title: String,
+    title_count: usize,
+    child_windows: usize,
+    #[cfg(feature = "file-dialog")]
+    last_picked: String,
+    #[cfg(feature = "file-drop")]
+    dropped_files: Vec<String>,
+    logs: Vec<String>,
 }
 
-impl Gallery {
-    pub fn new(system_light: bool, system_dpi: u32) -> Self {
-        let theme = Theme::new(system_light);
-        let mut anim = AnimationManager::new();
-        theme.snap(&mut anim);
+impl Default for State {
+    fn default() -> Self {
+        let mut selected_tags = [false; TAGS.len()];
+        selected_tags[0] = true;
+        selected_tags[1] = true;
         Self {
-            theme,
-            anim,
-            dpi_choice: DpiChoice::Follow,
-            system_dpi,
-            scroll: 0.0,
-            max_scroll: 0.0,
-            pointer_down: false,
-            px: -1.0,
-            py: -1.0,
-            hover: None,
-            press: None,
-            focus: None,
-            capture: None,
-            scroll_grab: 0.0,
+            page: Page::Controls,
+            theme_mode: ThemeMode::System,
+            accent: ACCENTS[0].0,
+            clicks: 0,
+            context_clicks: 0,
+            double_clicks: 0,
             switch_on: true,
+            switch_row_on: false,
             checked: true,
-            slider: 0.62,
-            nav: 0,
-            nav_row: 0,
-            mark_end: true,
-            dialog: false,
-            popover: false,
-            toasts: Vec::new(),
-            toast_seq: 0,
-            hits: Vec::new(),
-            anchors: Vec::new(),
-            pulse_visible: false,
-            keyboard_focus: false,
-            tip_closing: false,
-            tip_suppressed: false,
-            view_w: 0.0,
-            view_h: 0.0,
-            name: String::new(),
-            note: String::new(),
-            caret_name: 0,
-            caret_note: 0,
-            indicator: Indicator::new(),
-            indicator_row: Indicator::new(),
-            now: Instant::now(),
+            tri_state: CheckMark::Mixed,
+            density: 1,
+            progress: 0.62,
+            spinner_on: false,
+            name: "Ningora Demo".to_owned(),
+            port: "8080".to_owned(),
+            hex_color: "3B82F6".to_owned(),
+            #[cfg(feature = "text-area")]
+            note: "支持多行输入、选区、剪贴板与 IME 预编辑。\n试着在这里输入或粘贴内容。"
+                .to_owned(),
+            select_open: false,
+            select_idx: 0,
+            dropdown_open: false,
+            dropdown_idx: 0,
+            show_empty: false,
+            selected_tags,
+            #[cfg(feature = "virtual-list")]
+            selected_row: None,
+            preview_image: make_sample_image(),
+            image_fit: ImageFit::Contain,
+            popover_open: false,
+            reveal_shown: true,
+            busy: false,
+            jobs_done: 0,
+            #[cfg(feature = "dialog")]
+            modal_open: false,
+            #[cfg(feature = "dialog")]
+            modal_note: "实时编辑的内容会直接写回应用状态。".to_owned(),
+            custom_title: "Ningora 组件展示".to_owned(),
+            title_count: 0,
+            child_windows: 0,
+            #[cfg(feature = "file-dialog")]
+            last_picked: "尚未选择文件或目录".to_owned(),
+            #[cfg(feature = "file-drop")]
+            dropped_files: Vec::new(),
+            logs: vec!["展示页已启动（声明式 App + View）。".to_owned()],
         }
     }
+}
 
-    pub fn desired_dpi(&self) -> u32 {
-        match self.dpi_choice {
-            DpiChoice::Follow => self.system_dpi.max(96),
-            DpiChoice::Fixed(dpi) => dpi,
+impl State {
+    fn log(&mut self, entry: impl Into<String>) {
+        self.logs.push(entry.into());
+        if self.logs.len() > 24 {
+            let extra = self.logs.len() - 24;
+            self.logs.drain(..extra);
         }
     }
+}
 
-    pub fn set_system_light(&mut self, light: bool) {
-        self.theme.system_light = light;
-    }
-
-    pub fn set_system_contrast(&mut self, contrast: Option<ningora::theme::Palette>) {
-        self.theme.set_system_contrast(contrast);
-    }
-
-    pub fn set_system_dpi(&mut self, dpi: u32) {
-        self.system_dpi = dpi.max(96);
-    }
-
-    pub fn hand_cursor(&self) -> bool {
-        self.hover
-            .is_some_and(|id| id != SCROLL && id != DIALOG_PLATE && id != POP_PLATE)
-    }
-
-    pub fn frame(&mut self, now: Instant, dt: f32) -> bool {
-        self.now = now;
-        self.sync_goals();
-        self.anim.tick(now, dt);
-        self.indicator.tick(dt);
-        self.indicator_row.tick(dt);
-        self.reap_toasts(now);
-        self.wants_frames()
-    }
-
-    pub fn wants_frames(&self) -> bool {
-        self.anim.moving()
-            || self.pulse_visible
-            || self.dialog
-            || self.popover
-            || !self.toasts.is_empty()
-            || self.anim.get(TrackId::new(TIP, CH_REVEAL)) > 0.01
-            || self.anim.get(TrackId::new(TIP, CH_ARM)) > 0.01
-            || !self.indicator.settled()
-            || !self.indicator_row.settled()
-    }
-
-    pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        self.px = x;
-        self.py = y;
-        if self.capture == Some(SCROLL) {
-            self.drag_scroll(y);
-            return true;
-        }
-        if self.capture == Some(SLIDER) {
-            if let Some(rect) = self.anchor(SLIDER) {
-                self.slider = slider_value_at(rect, x);
-            }
-            return true;
-        }
-        let next = self.top_hit(x, y);
-        let changed = next != self.hover;
-        self.hover = next;
-        changed
-    }
-
-    pub fn pointer_leave(&mut self) {
-        self.hover = None;
-        self.px = -1.0;
-        self.py = -1.0;
-    }
-
-    pub fn pointer_down(&mut self, x: f32, y: f32) -> bool {
-        self.px = x;
-        self.py = y;
-        self.pointer_down = true;
-        let hit = self.top_hit(x, y);
-        self.press = hit;
-        self.hover = hit;
-        self.keyboard_focus = false;
-        if let Some(id) = hit {
-            if let Some(rect) = self.anchor(id) {
-                if let Some((text, caret)) = self.field_text_mut(id) {
-                    *caret = caret_index(text, rect, x);
-                }
-            }
-        }
-        if hit == Some(SCROLL) {
-            self.capture = Some(SCROLL);
-            self.scroll_grab = y - self.anchor(SCROLL).map(|rect| rect.y).unwrap_or(y);
-            return true;
-        }
-        if hit == Some(SLIDER) {
-            self.capture = Some(SLIDER);
-            self.focus = Some(SLIDER);
-            if let Some(rect) = self.anchor(SLIDER) {
-                self.slider = slider_value_at(rect, x);
-            }
-            return true;
-        }
-        if let Some(id) = hit {
-            if id != DIALOG_PLATE && id != POP_PLATE && id != TIP_PLATE {
-                self.focus = Some(id);
-            }
-        } else if self.dialog {
-            self.dialog = false;
-        } else if self.popover {
-            self.popover = false;
-        }
-        true
-    }
-
-    pub fn pointer_up(&mut self, x: f32, y: f32) -> bool {
-        self.pointer_down = false;
-        let released = self.top_hit(x, y);
-        let press = self.press.take();
-        let was_slider = self.capture == Some(SLIDER);
-        let was_scroll = self.capture == Some(SCROLL);
-        self.capture = None;
-        self.hover = released;
-        if was_slider || was_scroll {
-            return true;
-        }
-        if press.is_some() && press == released {
-            if let Some(id) = press {
-                self.activate(id);
-            }
-        }
-        true
-    }
-
-    pub fn wheel(&mut self, delta: i32) {
-        let step = delta as f32 / 120.0 * 72.0;
-        self.scroll = (self.scroll - step).clamp(0.0, self.max_scroll.max(0.0));
-    }
-
-    pub fn key(&mut self, vk: u16, shift: bool) -> bool {
-        const TAB: u16 = 0x09;
-        const RETURN: u16 = 0x0d;
-        const ESCAPE: u16 = 0x1b;
-        const SPACE: u16 = 0x20;
-        const LEFT: u16 = 0x25;
-        const UP: u16 = 0x26;
-        const RIGHT: u16 = 0x27;
-        const DOWN: u16 = 0x28;
-        const BACK: u16 = 0x08;
-        const DELETE: u16 = 0x2e;
-        const HOME: u16 = 0x24;
-        const END: u16 = 0x23;
-        match vk {
-            ESCAPE => {
-                if self.dialog {
-                    self.dialog = false;
-                    return true;
-                }
-                if self.popover {
-                    self.popover = false;
-                    return true;
-                }
-                if self.tip_visible() {
-                    self.tip_suppressed = true;
-                    self.tip_closing = true;
-                    return true;
-                }
-                if self.editing() {
-                    self.focus = None;
-                    return true;
-                }
-                false
-            }
-            TAB => {
-                self.keyboard_focus = true;
-                let next = self.step_focus(shift);
-                self.focus = Some(next);
-                self.ensure_visible(next);
-                true
-            }
-            RETURN | SPACE if self.editing() => true,
-            RETURN | SPACE => {
-                if let Some(id) = self.focus {
-                    if id == SLIDER {
-                        return false;
-                    }
-                    self.activate(id);
-                    true
-                } else {
-                    false
-                }
-            }
-            BACK | DELETE | HOME | END if self.editing() => {
-                self.edit_key(vk);
-                true
-            }
-            LEFT | RIGHT if self.editing() => {
-                self.edit_key(vk);
-                true
-            }
-            LEFT | DOWN if self.focus == Some(SLIDER) => {
-                self.slider = (self.slider - 0.05).clamp(0.0, 1.0);
-                true
-            }
-            RIGHT | UP if self.focus == Some(SLIDER) => {
-                self.slider = (self.slider + 0.05).clamp(0.0, 1.0);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn paint(
-        &mut self,
-        target: &ID2D1HwndRenderTarget,
-        fonts: &Fonts,
-        width: f32,
-        height: f32,
-    ) {
-        self.view_w = width;
-        self.view_h = height;
-        let palette = self.theme.palette(&self.anim);
-        paint::clear(target, palette.bg);
-        let mut hits = Vec::new();
-        let mut anchors = Vec::new();
-        let body_stamp = paint::meter_stamp();
-        let (content_h, pulse) = {
-            let mut paint = Paint {
-                target,
-                fonts,
-                palette,
-                hits: &mut hits,
-            };
-            self.paint_body(&mut paint, &mut anchors, width, height)
-        };
-        paint::meter_add_body(body_stamp);
-        paint::bar_shadow(target, width, 0.0, 200.0, palette.bg);
-        hits.push(Hot {
-            id: HEADER_PLATE,
-            rect: Rect::new(0.0, 0.0, width, HEADER),
-            disabled: false,
-            kind: HotKind::Click,
-        });
-        {
-            let mut paint = Paint {
-                target,
-                fonts,
-                palette,
-                hits: &mut hits,
-            };
-            self.paint_header(&mut paint, width);
-        }
-        self.max_scroll = (content_h - (height - HEADER)).max(0.0);
-        if self.scroll > self.max_scroll {
-            self.scroll = self.max_scroll;
-        }
-        {
-            let mut paint = Paint {
-                target,
-                fonts,
-                palette,
-                hits: &mut hits,
-            };
-            self.paint_scrollbar(&mut paint, &mut anchors, width, height, content_h);
-            self.paint_overlays(&mut paint, &anchors, width, height);
-        }
-        self.hits = hits;
-        self.anchors = anchors;
-        self.pulse_visible = pulse;
-    }
-
-    fn paint_header(&self, paint: &mut Paint<'_>, width: f32) {
-        let left = 24.0;
-        widgets::body_text(paint, Rect::new(left, 10.0, 280.0, 28.0), "Ningora 组件库");
-        let dpi = self.desired_dpi();
-        let status = format!(
-            "绘制 {}%   系统 {}%",
-            dpi * 100 / 96,
-            self.system_dpi * 100 / 96
-        );
-        widgets::muted(paint, Rect::new(width - 280.0, 14.0, 256.0, 20.0), &status);
-        let mut x = left;
-        for (id, mode) in [
-            (THEME_SYSTEM, ThemeMode::System),
-            (THEME_LIGHT, ThemeMode::Light),
-            (THEME_DARK, ThemeMode::Dark),
-        ] {
-            let rect = Rect::new(x, 46.0, 84.0, 28.0);
-            self.chip(paint, rect, mode.label(), self.theme.mode == mode, id);
-            x += 90.0;
-        }
-        x += 12.0;
-        widgets::muted(paint, Rect::new(x, 46.0, 52.0, 28.0), "主题色");
-        x += 52.0;
-        for (index, (color, _)) in ACCENTS.iter().enumerate() {
-            let rect = Rect::new(x, 48.0, 24.0, 24.0);
-            let on = self.theme.accent == *color;
-            paint::fill(paint.target, rect, 12.0, *color, 1.0);
-            if on {
-                paint::stroke(
-                    paint.target,
-                    rect.inset(-3.0),
-                    15.0,
-                    paint.palette.accent,
-                    1.0,
-                    1.5,
-                );
-            }
-            let visual = visual_of(&self.anim, ACCENT_BASE + index as u32, false);
-            paint::focus_ring(paint.target, rect, 12.0, paint.palette.text, visual.focus);
-            paint.hits.push(Hot {
-                id: ACCENT_BASE + index as u32,
-                rect,
-                disabled: false,
-                kind: HotKind::Click,
-            });
-            x += 32.0;
-        }
-        let choices = [
-            (DPI_FOLLOW, "跟随", self.dpi_choice == DpiChoice::Follow),
-            (DPI_100, "100%", self.dpi_choice == DpiChoice::Fixed(96)),
-            (DPI_125, "125%", self.dpi_choice == DpiChoice::Fixed(120)),
-            (DPI_150, "150%", self.dpi_choice == DpiChoice::Fixed(144)),
-            (DPI_175, "175%", self.dpi_choice == DpiChoice::Fixed(168)),
-            (DPI_200, "200%", self.dpi_choice == DpiChoice::Fixed(192)),
-        ];
-        x = left;
-        for (id, label, on) in choices {
-            let rect = Rect::new(x, 84.0, 64.0, 28.0);
-            self.chip(paint, rect, label, on, id);
-            x += 70.0;
-        }
-    }
-
-    fn chip(&self, paint: &mut Paint<'_>, rect: Rect, label: &str, on: bool, id: u32) {
-        let role = if on { Role::Primary } else { Role::Subtle };
-        widgets::button(
-            paint,
-            rect,
-            label,
-            role,
-            visual_of(&self.anim, id, false),
-            Some(id),
-        );
-    }
-
-    fn paint_body(
-        &mut self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        width: f32,
-        height: f32,
-    ) -> (f32, bool) {
-        let column = (width - 56.0).max(520.0);
-        let area = Block {
-            x: 28.0,
-            y: 18.0,
-            w: column,
-            top: -24.0,
-            bottom: height + 8.0,
-        };
-        let mut y = area.y;
-
-        y = self.section(
-            paint,
-            area.x,
-            y,
-            column,
-            "基础组件",
-            "五种状态并排，右侧是可点的实物",
-        );
-        y = self.state_note(paint, area.x, y);
-        y = self.button_block(paint, area.at(y));
-        y = self.icon_block(paint, area.at(y));
-        y = self.switch_block(paint, area.at(y));
-        y = self.check_block(paint, area.at(y));
-        y = self.slider_block(paint, anchors, area.at(y));
-        y = self.field_block(paint, anchors, area.at(y));
-        y = self.tip_block(paint, anchors, area.at(y));
-        y = self.divider_block(paint, area.at(y));
-        y = self.row_block(paint, area.at(y));
-
-        y += 8.0;
-        #[cfg(feature = "device-widgets")]
-        let pulse = {
-            y = self.section(
-                paint,
-                area.x,
-                y,
-                column,
-                "设备组件",
-                "电量色带和 studio 一致：充电、低于 20、低于 60、其余用主题色",
-            );
-            y = self.battery_block(paint, area.at(y));
-            y = self.icon_well_block(paint, area.at(y));
-            y = self.badge_block(paint, area.at(y));
-            let (next, pulse) = self.link_block(paint, area.at(y));
-            y = next;
-            y = self.card_block(paint, area.at(y));
-            pulse
-        };
-        #[cfg(not(feature = "device-widgets"))]
-        let pulse = false;
-
-        y += 8.0;
-        y = self.section(
-            paint,
-            area.x,
-            y,
-            column,
-            "容器组件",
-            "对话框、提示和菜单的淡入都走同一条 Reveal 轨道",
-        );
-        y = self.container_block(paint, anchors, area.at(y));
-        y += 28.0;
-        let ruler = area.at(y);
-        if ruler.shows(y, 20.0, self.scroll) {
-            widgets::muted(paint, self.at(ruler.x, y, column, 20.0), "标尺 96 DIP");
-            paint::fill(
-                paint.target,
-                self.at(ruler.x, y + 22.0, 96.0, 8.0),
-                2.0,
-                paint.palette.accent,
-                0.85,
-            );
-            paint::stroke(
-                paint.target,
-                self.at(ruler.x, y + 22.0, 192.0, 8.0),
-                2.0,
-                paint.palette.line,
-                1.0,
-                1.0,
-            );
-        }
-        y += 48.0;
-        (y, pulse)
-    }
-
-    fn section(
-        &self,
-        paint: &mut Paint<'_>,
-        x: f32,
-        y: f32,
-        w: f32,
-        title: &str,
-        hint: &str,
-    ) -> f32 {
-        widgets::section_title(paint, self.at(x, y, w, 32.0), title, hint);
-        y + 40.0
-    }
-
-    fn state_note(&self, paint: &mut Paint<'_>, x: f32, y: f32) -> f32 {
-        let labels = ["默认", "悬停", "按下", "禁用", "焦点"];
-        for (index, label) in labels.iter().enumerate() {
-            widgets::caption(
-                paint,
-                self.at(x + index as f32 * 96.0, y, 88.0, 16.0),
-                label,
-            );
-        }
-        y + 20.0
-    }
-
-    fn button_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Button");
-        y += 22.0;
-        if block.shows(y, 36.0, self.scroll) {
-            let roles = [Role::Subtle, Role::Primary, Role::Danger];
-            let labels = ["次要", "主要", "危险"];
-            for (row, (role, label)) in roles.iter().zip(labels).enumerate() {
-                let states = [
-                    Visual::rest(),
-                    Visual::hover(),
-                    Visual::pressed(),
-                    Visual::disabled(),
-                    Visual::focused(),
-                ];
-                for (col, visual) in states.iter().enumerate() {
-                    widgets::button(
-                        paint,
-                        self.at(x + col as f32 * 96.0, y + row as f32 * 42.0, 88.0, 32.0),
-                        label,
-                        *role,
-                        *visual,
-                        None,
-                    );
-                }
-            }
-        }
-        y += 132.0;
-        if block.shows(y, 36.0, self.scroll) {
-            widgets::button(
-                paint,
-                self.at(x, y, 108.0, 34.0),
-                "次要按钮",
-                Role::Subtle,
-                visual_of(&self.anim, BTN_SUBTLE, false),
-                Some(BTN_SUBTLE),
-            );
-            widgets::button(
-                paint,
-                self.at(x + 118.0, y, 108.0, 34.0),
-                "主要按钮",
-                Role::Primary,
-                visual_of(&self.anim, BTN_PRIMARY, false),
-                Some(BTN_PRIMARY),
-            );
-            widgets::button(
-                paint,
-                self.at(x + 236.0, y, 108.0, 34.0),
-                "危险按钮",
-                Role::Danger,
-                visual_of(&self.anim, BTN_DANGER, false),
-                Some(BTN_DANGER),
-            );
-            widgets::button(
-                paint,
-                self.at(x + 354.0, y, 108.0, 34.0),
-                "禁用",
-                Role::Subtle,
-                visual_of(&self.anim, BTN_DISABLED, true),
-                Some(BTN_DISABLED),
-            );
-        }
-        let _ = w;
-        y + 52.0
-    }
-
-    fn icon_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "IconButton");
-        y += 22.0;
-        let glyphs = [Glyph::Add, Glyph::Refresh, Glyph::Close, Glyph::More];
-        if block.shows(y, 36.0, self.scroll) {
-            let states = [
-                Visual::rest(),
-                Visual::hover(),
-                Visual::pressed(),
-                Visual::disabled(),
-                Visual::focused(),
-            ];
-            for (col, visual) in states.iter().enumerate() {
-                widgets::icon_button(
-                    paint,
-                    self.at(x + col as f32 * 96.0, y, 36.0, 36.0),
-                    glyphs[col % 4],
-                    *visual,
-                    None,
-                );
-            }
-        }
-        y += 48.0;
-        if block.shows(y, 36.0, self.scroll) {
-            let ids = [ICON_ADD, ICON_REFRESH, ICON_CLOSE, ICON_MORE];
-            for (index, id) in ids.iter().enumerate() {
-                widgets::icon_button(
-                    paint,
-                    self.at(x + index as f32 * 44.0, y, 36.0, 36.0),
-                    glyphs[index],
-                    visual_of(&self.anim, *id, false),
-                    Some(*id),
-                );
-            }
-        }
-        y + 52.0
-    }
-
-    fn switch_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Switch");
-        y += 22.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let knobs = [0.0, 0.0, 1.0, 1.0, 0.0];
-            let states = [
-                Visual::rest(),
-                Visual::hover(),
-                Visual::pressed(),
-                Visual::disabled(),
-                Visual::focused(),
-            ];
-            for (col, visual) in states.iter().enumerate() {
-                widgets::switch(
-                    paint,
-                    self.at(x + col as f32 * 96.0, y, 44.0, 24.0),
-                    knobs[col],
-                    *visual,
-                    None,
-                );
-            }
-        }
-        y += 40.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let knob = self.anim.get(TrackId::new(SWITCH, CH_VALUE));
-            widgets::switch(
-                paint,
-                self.at(x, y, 44.0, 24.0),
-                knob,
-                visual_of(&self.anim, SWITCH, false),
-                Some(SWITCH),
-            );
-            widgets::body_text(
-                paint,
-                self.at(x + 56.0, y, 180.0, 24.0),
-                if self.switch_on {
-                    "已打开"
-                } else {
-                    "已关闭"
-                },
-            );
-        }
-        y += 32.0;
-        if block.shows(y, 24.0, self.scroll) {
-            widgets::switch_label(
-                paint,
-                self.at(x, y, 220.0, 24.0),
-                1.0,
-                Visual::rest(),
-                None,
-                "开机自启",
-            );
-        }
-        y + 30.0
-    }
-
-    fn row_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "SettingRow");
-        y += 22.0;
-        if block.shows(y, 52.0, self.scroll) {
-            widgets::setting_row(
-                paint,
-                self.at(x, y, (w - 220.0).max(240.0), 52.0),
-                "示例设置行",
-                "标题加说明，右侧留空放控件。",
-            );
-            widgets::switch(
-                paint,
-                self.at(x + w - 120.0, y + 10.0, 56.0, 30.0),
-                1.0,
-                visual_of(&self.anim, ROW_SWITCH, false),
-                Some(ROW_SWITCH),
-            );
-        }
-        y + 60.0
-    }
-
-    fn check_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Checkbox");
-        y += 22.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let marks = [
-                CheckMark::Off,
-                CheckMark::On,
-                CheckMark::On,
-                CheckMark::Off,
-                CheckMark::On,
-            ];
-            let amounts = [0.0, 1.0, 1.0, 0.0, 1.0];
-            let states = [
-                Visual::rest(),
-                Visual::hover(),
-                Visual::pressed(),
-                Visual::disabled(),
-                Visual::focused(),
-            ];
-            for (col, visual) in states.iter().enumerate() {
-                widgets::checkbox(
-                    paint,
-                    self.at(x + col as f32 * 96.0, y, 88.0, 28.0),
-                    marks[col],
-                    amounts[col],
-                    "",
-                    *visual,
-                    None,
-                );
-            }
-        }
-        y += 36.0;
-        if block.shows(y, 28.0, self.scroll) {
-            widgets::checkbox(
-                paint,
-                self.at(x, y, 160.0, 28.0),
-                CheckMark::Off,
-                0.0,
-                "未选",
-                Visual::rest(),
-                None,
-            );
-            widgets::checkbox(
-                paint,
-                self.at(x + 150.0, y, 160.0, 28.0),
-                CheckMark::On,
-                1.0,
-                "已选",
-                Visual::rest(),
-                None,
-            );
-            widgets::checkbox(
-                paint,
-                self.at(x + 300.0, y, 160.0, 28.0),
-                CheckMark::Mixed,
-                1.0,
-                "不定",
-                Visual::rest(),
-                None,
-            );
-        }
-        y += 36.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let amount = self.anim.get(TrackId::new(CHECK, CH_VALUE));
-            let mark = if self.checked {
-                CheckMark::On
+fn make_sample_image() -> Option<ImageData> {
+    let w = 64u32;
+    let h = 48u32;
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 / (w - 1) as f32;
+            let fy = y as f32 / (h - 1) as f32;
+            let dx = fx - 0.5;
+            let dy = (fy - 0.5) * 0.75;
+            let ring = (dx * dx + dy * dy).sqrt();
+            let (r, g, b) = if (ring - 0.24).abs() < 0.045 {
+                (255u8, 255u8, 255u8)
             } else {
-                CheckMark::Off
+                let r = (36.0 + fx * 120.0 + (1.0 - fy) * 40.0) as u8;
+                let g = (118.0 + (1.0 - fx) * 70.0 + fy * 45.0) as u8;
+                let b = (210.0 + fx * 35.0) as u8;
+                (r, g, b)
             };
-            widgets::checkbox(
-                paint,
-                self.at(x, y, w.min(280.0), 28.0),
-                mark,
-                amount,
-                "记住这台设备",
-                visual_of(&self.anim, CHECK, false),
-                Some(CHECK),
-            );
+            rgba.extend_from_slice(&[r, g, b, 255]);
         }
-        y + 44.0
     }
+    ImageData::from_rgba(w, h, rgba)
+}
 
-    fn slider_block(
-        &self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        block: Block,
-    ) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Slider");
-        y += 22.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let values = [0.0, 0.35, 0.72, 0.5, 0.5];
-            let states = [
-                Visual::rest(),
-                Visual::hover(),
-                Visual::pressed(),
-                Visual::disabled(),
-                Visual::focused(),
-            ];
-            for (col, visual) in states.iter().enumerate() {
-                widgets::slider(
-                    paint,
-                    self.at(x + col as f32 * 96.0, y, 88.0, 28.0),
-                    values[col],
-                    *visual,
-                    None,
-                );
-            }
-        }
-        y += 40.0;
-        if block.shows(y, 28.0, self.scroll) {
-            let rect = self.at(x, y, w.min(360.0), 28.0);
-            remember(anchors, SLIDER, rect);
-            widgets::slider(
-                paint,
-                rect,
-                self.slider,
-                visual_of(&self.anim, SLIDER, false),
-                Some(SLIDER),
-            );
-            let label = format!("{}%", (self.slider * 100.0).round() as u32);
-            widgets::body_text(paint, self.at(rect.right() + 12.0, y, 64.0, 28.0), &label);
-        }
-        y += 36.0;
-        if block.shows(y, 28.0, self.scroll) {
-            widgets::slider_span(
-                paint,
-                self.at(x, y, 240.0, 28.0),
-                65.0,
-                0.0,
-                100.0,
-                Visual::rest(),
-                None,
-            );
-            widgets::body_text(paint, self.at(x + 252.0, y, 120.0, 28.0), "65 · 0–100");
-        }
-        y + 34.0
+fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 {
+        return None;
     }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
 
-    fn field_block(
-        &self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        block: Block,
-    ) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(
-            paint,
-            self.at(x, y, 240.0, 18.0),
-            "TextField  单击输入，Tab 才出焦点环",
-        );
-        y += 26.0;
-        let width = w.min(360.0);
-        let name = self.at(x, y, width, 36.0);
-        remember(anchors, FIELD_NAME, name);
-        if block.shows(y, 36.0, self.scroll) {
-            let editing = self.focus == Some(FIELD_NAME) && !self.dialog && !self.popover;
-            widgets::text_field(
-                paint,
-                name,
-                &self.name,
-                "设备名称",
-                if editing { Some(self.caret_name) } else { None },
-                visual_of(&self.anim, FIELD_NAME, false),
-                Some(FIELD_NAME),
-            );
-        }
-        y += 48.0;
-        let note = self.at(x, y, width, 36.0);
-        remember(anchors, FIELD_NOTE, note);
-        if block.shows(y, 36.0, self.scroll) {
-            let editing = self.focus == Some(FIELD_NOTE) && !self.dialog && !self.popover;
-            widgets::text_field(
-                paint,
-                note,
-                &self.note,
-                "备注，可留空",
-                if editing { Some(self.caret_note) } else { None },
-                visual_of(&self.anim, FIELD_NOTE, false),
-                Some(FIELD_NOTE),
-            );
-        }
-        y + 52.0
-    }
+fn group_card(title: &str, subtitle: &str, content: View<Msg>) -> View<Msg> {
+    let header = if subtitle.is_empty() {
+        View::text(title)
+    } else {
+        col![View::text(title), View::caption(subtitle)].gap(2.0)
+    };
+    View::card(col![header, View::divider(), content].gap(12.0)).padding(18.0)
+}
 
-    fn tip_block(
-        &self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        block: Block,
-    ) -> f32 {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 320.0, 18.0), "Tooltip  悬停约半秒");
-        y += 28.0;
-        if block.shows(y, 34.0, self.scroll) {
-            let rect = self.at(x, y, 132.0, 34.0);
-            remember(anchors, TIP, rect);
-            widgets::button(
-                paint,
-                rect,
-                "悬停查看",
-                Role::Subtle,
-                visual_of(&self.anim, TIP, false),
-                Some(TIP),
-            );
-        }
-        y + 56.0
-    }
+fn header_bar(state: &State) -> View<Msg> {
+    let theme_buttons = row![
+        theme_chip("系统", ThemeMode::System, state.theme_mode, "theme-system"),
+        theme_chip("浅色", ThemeMode::Light, state.theme_mode, "theme-light"),
+        theme_chip("深色", ThemeMode::Dark, state.theme_mode, "theme-dark"),
+    ]
+    .gap(6.0);
 
-    fn divider_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Divider");
-        y += 24.0;
-        if block.shows(y, 24.0, self.scroll) {
-            widgets::divider(paint, self.at(x, y, w.min(420.0), 20.0), None);
-            widgets::divider(
-                paint,
-                self.at(x, y + 28.0, w.min(420.0), 20.0),
-                Some("或者"),
-            );
-        }
-        y + 64.0
-    }
+    let swatches =
+        row![]
+            .gap(4.0)
+            .align_items(Align::Center)
+            .children(ACCENTS.iter().enumerate().map(|(i, (color, name))| {
+                let rgb = *color;
+                let selected = state.accent == rgb;
+                View::custom(24.0, 24.0, move |paint, rect, visual| {
+                    color_choice(paint, rect, visual, rgb, selected);
+                })
+                .on_click(Msg::SetAccent(rgb))
+                .accessible_name(format!("主题色 {name}"))
+                .accessible_selected(selected)
+                .tooltip(format!("切换主题色：{name}"))
+                .key(format!("accent-{i}"))
+            }));
 
-    #[cfg(feature = "device-widgets")]
-    fn battery_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        let top = block.top;
-        let bottom = block.bottom;
-        widgets::muted(
-            paint,
-            self.at(x, y, 240.0, 18.0),
-            "BatteryIndicator / BatteryProgress",
-        );
-        y += 24.0;
-        let levels = [
-            (Some(100u8), false),
-            (Some(72), false),
-            (Some(45), false),
-            (Some(18), false),
-            (Some(64), true),
-            (None, false),
-        ];
-        if block.shows(y, 36.0, self.scroll) {
-            for (index, (percent, charging)) in levels.iter().enumerate() {
-                let col = index % 3;
-                let row = index / 3;
-                widgets::battery_indicator(
-                    paint,
-                    self.at(x + col as f32 * 180.0, y + row as f32 * 32.0, 168.0, 28.0),
-                    *percent,
-                    *charging,
-                );
-            }
-        }
-        y += 72.0;
-        let bar_w = w.min(420.0);
-        let row_h = 32.0;
-        if self.visible(y, row_h * levels.len() as f32, top, bottom) {
-            for (index, (percent, charging)) in levels.iter().enumerate() {
-                widgets::battery_progress(
-                    paint,
-                    self.at(x, y + index as f32 * row_h, bar_w, 28.0),
-                    *percent,
-                    *charging,
-                );
-            }
-        }
-        y + row_h * levels.len() as f32 + 8.0
-    }
+    col![
+        row![
+            row![
+                View::title("Ningora"),
+                View::badge("v0.4.0", BadgeTone::Accent),
+                View::caption("Fluent 组件展示"),
+            ]
+            .gap(8.0)
+            .align_items(Align::Center),
+            View::spacer(),
+            row![
+                theme_buttons,
+                View::space(6.0),
+                swatches,
+                View::space(6.0),
+                View::button("新建子窗口", Msg::OpenChildWindow)
+                    .key("top-new-window")
+                    .tooltip("通过 Context::open_window 打开独立子窗口"),
+            ]
+            .gap(6.0)
+            .align_items(Align::Center)
+            .stack_below(420.0),
+        ]
+        .gap(12.0)
+        .align_items(Align::Center)
+        .stack_below(660.0),
+        View::divider(),
+    ]
+    .gap(12.0)
+}
 
-    #[cfg(feature = "device-widgets")]
-    fn icon_well_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "DeviceIcon");
-        y += 24.0;
-        if block.shows(y, 48.0, self.scroll) {
-            let kinds = [
-                (Glyph::Mouse, "鼠标"),
-                (Glyph::Keyboard, "键盘"),
-                (Glyph::Headphone, "耳机"),
-                (Glyph::Gamepad, "手柄"),
-            ];
-            for (index, (kind, name)) in kinds.iter().enumerate() {
-                let column = x + index as f32 * 72.0;
-                widgets::device_icon(paint, self.at(column, y, 48.0, 48.0), *kind, index == 0);
-                paint::text(
-                    paint.target,
-                    &paint.fonts.caption_center,
-                    name,
-                    self.at(column, y + 50.0, 48.0, 16.0),
-                    paint.palette.muted,
-                    1.0,
-                );
-            }
-        }
-        y + 80.0
-    }
+fn theme_chip(label: &str, mode: ThemeMode, current: ThemeMode, key: &str) -> View<Msg> {
+    let view = if mode == current {
+        View::primary_button(label, Msg::SetTheme(mode))
+    } else {
+        View::button(label, Msg::SetTheme(mode))
+    };
+    view.accessible_selected(mode == current).key(key)
+}
 
-    #[cfg(feature = "device-widgets")]
-    fn badge_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "StatusBadge");
-        y += 24.0;
-        if block.shows(y, 24.0, self.scroll) {
-            let kinds = [
-                StatusKind::Online,
-                StatusKind::Charging,
-                StatusKind::Sleep,
-                StatusKind::Offline,
-                StatusKind::Missing,
-            ];
-            for (index, kind) in kinds.iter().enumerate() {
-                widgets::status_badge(
-                    paint,
-                    self.at(x + index as f32 * 92.0, y, 84.0, 24.0),
-                    *kind,
-                );
-            }
-        }
-        y + 40.0
-    }
-
-    #[cfg(feature = "device-widgets")]
-    fn link_block(&self, paint: &mut Paint<'_>, block: Block) -> (f32, bool) {
-        let x = block.x;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 240.0, 18.0), "ConnectionStatus");
-        y += 24.0;
-        let visible = block.shows(y, 36.0, self.scroll);
-        if visible {
-            let pulse = self.anim.pulse(1.2);
-            widgets::connection_status(
-                paint,
-                self.at(x, y, 148.0, 36.0),
-                LinkState::Connected,
-                1.0,
-            );
-            widgets::connection_status(
-                paint,
-                self.at(x + 160.0, y, 148.0, 36.0),
-                LinkState::Connecting,
-                pulse,
-            );
-            widgets::connection_status(
-                paint,
-                self.at(x + 320.0, y, 148.0, 36.0),
-                LinkState::Disconnected,
-                1.0,
-            );
-        }
-        (y + 52.0, visible)
-    }
-
-    #[cfg(feature = "device-widgets")]
-    fn card_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        let top = block.top;
-        let bottom = block.bottom;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "DeviceCard");
-        y += 24.0;
-        let card_w = ((w - 16.0) * 0.5).clamp(240.0, 340.0);
-        for (index, sample) in DEVICES.iter().enumerate() {
-            let col = index % 2;
-            let row = index / 2;
-            let rect = self.at(
-                x + col as f32 * (card_w + 16.0),
-                y + row as f32 * 108.0,
-                card_w,
-                96.0,
-            );
-            if self.visible(rect.y - HEADER + self.scroll, 96.0, top, bottom)
-                || block.shows(y, 96.0, self.scroll)
-            {
-                let id = DEVICE_BASE + index as u32;
-                widgets::device_card(
-                    paint,
-                    rect,
-                    sample,
-                    visual_of(&self.anim, id, false),
-                    Some(id),
-                );
-            }
-        }
-        y + 228.0
-    }
-
-    fn container_block(
-        &mut self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        block: Block,
-    ) -> f32 {
-        let x = block.x;
-        let w = block.w;
-        let mut y = block.y;
-        widgets::muted(paint, self.at(x, y, 200.0, 18.0), "Card / Navigation");
-        y += 24.0;
-        if block.shows(y, 120.0, self.scroll) {
-            widgets::card(
-                paint,
-                self.at(x, y, w.min(280.0), 112.0),
-                "今日概览",
-                "4 台设备在线，1 台电量偏低。",
-            );
-            let nav = self.at(x + w.min(280.0) + 24.0, y, 112.0, 148.0);
-            let selected = self.nav as f32;
-            let visuals = [
-                visual_of(&self.anim, NAV_BASE, false),
-                visual_of(&self.anim, NAV_BASE + 1, false),
-                visual_of(&self.anim, NAV_BASE + 2, false),
-            ];
-            let (mark_top, mark_bottom) = widgets::nav_marker_span(nav, 3, self.nav);
-            let scroll = self.scroll;
-            self.indicator
-                .retarget(mark_top - HEADER + scroll, mark_bottom - HEADER + scroll);
-            let (content_top, content_bottom) = self.indicator.span();
-            widgets::navigation(
-                paint,
-                nav,
-                &widgets::Nav {
-                    items: &["设备", "接入", "设置"],
-                    ids: &[NAV_BASE, NAV_BASE + 1, NAV_BASE + 2],
-                    visuals: &visuals,
-                    selected,
-                    marker: Some((
-                        HEADER + content_top - scroll,
-                        HEADER + content_bottom - scroll,
-                    )),
-                    side: self.mark_side(),
-                    icons: None,
-                },
-            );
-        }
-        y += 160.0;
-        if block.shows(y, 80.0, self.scroll) {
-            self.chip(
-                paint,
-                self.at(x, y, 72.0, 28.0),
-                "靠前",
-                !self.mark_end,
-                MARK_START,
-            );
-            self.chip(
-                paint,
-                self.at(x + 80.0, y, 72.0, 28.0),
-                "靠后",
-                self.mark_end,
-                MARK_END,
-            );
-            let row = self.at(x, y + 36.0, w.min(420.0), 44.0);
-            let row_visuals = [
-                visual_of(&self.anim, NAV_ROW_BASE, false),
-                visual_of(&self.anim, NAV_ROW_BASE + 1, false),
-                visual_of(&self.anim, NAV_ROW_BASE + 2, false),
-            ];
-            let (mark_left, mark_right) = widgets::nav_marker_span(row, 3, self.nav_row);
-            self.indicator_row.retarget(mark_left, mark_right);
-            let (content_left, content_right) = self.indicator_row.span();
-            widgets::navigation(
-                paint,
-                row,
-                &widgets::Nav {
-                    items: &["设备", "接入", "设置"],
-                    ids: &[NAV_ROW_BASE, NAV_ROW_BASE + 1, NAV_ROW_BASE + 2],
-                    visuals: &row_visuals,
-                    selected: self.nav_row as f32,
-                    marker: Some((content_left, content_right)),
-                    side: self.mark_side(),
-                    icons: None,
-                },
-            );
-        }
-        y += 92.0;
-        if block.shows(y, 36.0, self.scroll) {
-            let dialog = self.at(x, y, 132.0, 34.0);
-            let pop = self.at(x + 144.0, y, 132.0, 34.0);
-            let toast = self.at(x + 288.0, y, 132.0, 34.0);
-            remember(anchors, OPEN_POPOVER, pop);
-            widgets::button(
-                paint,
-                dialog,
-                "打开对话框",
-                Role::Primary,
-                visual_of(&self.anim, OPEN_DIALOG, false),
-                Some(OPEN_DIALOG),
-            );
-            widgets::button(
-                paint,
-                pop,
-                "弹出菜单",
-                Role::Subtle,
-                visual_of(&self.anim, OPEN_POPOVER, false),
-                Some(OPEN_POPOVER),
-            );
-            widgets::button(
-                paint,
-                toast,
-                "显示提示",
-                Role::Subtle,
-                visual_of(&self.anim, OPEN_TOAST, false),
-                Some(OPEN_TOAST),
-            );
-        }
-        y + 56.0
-    }
-
-    fn paint_scrollbar(
-        &self,
-        paint: &mut Paint<'_>,
-        anchors: &mut Vec<(u32, Rect)>,
-        width: f32,
-        height: f32,
-        content_h: f32,
-    ) {
-        if self.max_scroll <= 1.0 {
-            return;
-        }
-        let track_h = (height - HEADER - 16.0).max(40.0);
-        let thumb_h = (track_h * (height - HEADER) / content_h.max(1.0)).clamp(28.0, track_h);
-        let t = if self.max_scroll <= 0.0 {
-            0.0
-        } else {
-            self.scroll / self.max_scroll
-        };
-        let thumb = Rect::new(
-            width - 10.0,
-            HEADER + 8.0 + t * (track_h - thumb_h),
-            4.0,
-            thumb_h,
-        );
-        paint::fill(paint.target, thumb, 2.0, paint.palette.muted, 0.55);
-        let grab = Rect::new(width - 16.0, thumb.y, 14.0, thumb.h);
-        remember(anchors, SCROLL, grab);
-        paint.hits.push(Hot {
-            id: SCROLL,
-            rect: grab,
-            disabled: false,
-            kind: HotKind::Click,
-        });
-    }
-
-    fn paint_overlays(
-        &self,
-        paint: &mut Paint<'_>,
-        anchors: &[(u32, Rect)],
-        width: f32,
-        height: f32,
-    ) {
-        let client = Rect::new(0.0, 0.0, width, height);
-        let dialog_reveal = self.anim.get(TrackId::new(DIALOG_TRACK, CH_REVEAL));
-        if dialog_reveal > 0.01 {
-            let plate = widgets::dialog_layout(client, dialog_reveal, false).card;
-            paint.hits.push(Hot {
-                id: DIALOG_PLATE,
-                rect: plate,
-                disabled: false,
-                kind: HotKind::Click,
-            });
-            widgets::dialog(
-                paint,
-                client,
-                dialog_reveal,
-                &widgets::Dialog {
-                    title: "移除这台设备？",
-                    body: "只从列表里拿掉，设备本身不受影响。",
-                    confirm: (
-                        visual_of(&self.anim, DIALOG_OK, false),
-                        visual_of(&self.anim, DIALOG_CANCEL, false),
+fn page_controls(state: &State) -> View<Msg> {
+    let pct = (state.progress * 100.0).round() as i32;
+    col![
+        group_card(
+            "按钮与指针事件",
+            "标准按钮角色、禁用态与左/右/双击回调",
+            col![
+                View::wrap_row()
+                    .gap(8.0)
+                    .row_gap(8.0)
+                    .child(
+                        View::button("普通按钮", Msg::BumpAction)
+                            .key("btn-subtle")
+                            .tooltip("左键点击计数 +1"),
+                    )
+                    .child(View::primary_button("主要按钮", Msg::BumpAction).key("btn-primary"))
+                    .child(View::danger_button("危险按钮", Msg::BumpAction).key("btn-danger"))
+                    .child(
+                        View::button("禁用按钮", None)
+                            .disabled(true)
+                            .key("btn-disabled"),
                     ),
-                    ids: (DIALOG_OK, DIALOG_CANCEL),
-                    danger: true,
-                    extra: None,
-                    confirm_label: "",
-                    cancel_label: "取消",
-                },
-            );
-        }
-        let popup_bounds = Rect::new(
-            8.0,
-            8.0,
-            (width - 16.0).max(32.0),
-            (height - 16.0).max(32.0),
-        );
-        let content = Rect::new(
-            8.0,
-            HEADER + 4.0,
-            (width - 16.0).max(32.0),
-            (height - HEADER - 12.0).max(32.0),
-        );
-        let pop_reveal = self.anim.get(TrackId::new(POP_TRACK, CH_REVEAL));
-        if pop_reveal > 0.01 {
-            if let Some(anchor) = lookup(anchors, OPEN_POPOVER) {
-                let rows = [
-                    (
-                        "刷新电量",
-                        visual_of(&self.anim, POP_REFRESH, false),
-                        POP_REFRESH,
-                    ),
-                    (
-                        "查看详情",
-                        visual_of(&self.anim, POP_DETAIL, false),
-                        POP_DETAIL,
-                    ),
-                    (
-                        "从列表移除",
-                        visual_of(&self.anim, POP_REMOVE, false),
-                        POP_REMOVE,
-                    ),
-                ];
-                let plate = place_popup(
-                    anchor,
-                    188.0,
-                    12.0 + 36.0 * rows.len() as f32,
-                    popup_bounds,
-                    true,
-                );
-                paint.hits.push(Hot {
-                    id: POP_PLATE,
-                    rect: plate,
-                    disabled: false,
-                    kind: HotKind::Click,
-                });
-                widgets::popover(paint, plate, pop_reveal, &rows);
-            }
-        }
-        let tip = self.anim.get(TrackId::new(TIP, CH_REVEAL));
-        if tip > 0.01 {
-            if let Some(anchor) = lookup(anchors, TIP) {
-                let bubble = place_popup(anchor, 196.0, 32.0, content, false);
-                paint.hits.push(Hot {
-                    id: TIP_PLATE,
-                    rect: bubble,
-                    disabled: false,
-                    kind: HotKind::Click,
-                });
-                widgets::tooltip_bubble(paint, bubble, "悬停延迟也是一条轨道", tip);
-            }
-        }
-        let mut stack = 0.0;
-        for toast in self.toasts.iter().rev().take(3) {
-            let reveal = self.anim.get(TrackId::new(toast.id, CH_REVEAL));
-            let rect = Rect::new((width - 320.0) * 0.5, height - 64.0 - stack, 320.0, 44.0);
-            widgets::toast_bubble(paint, rect, &toast.text, reveal);
-            stack += 52.0 * reveal;
-        }
-    }
-
-    fn at(&self, x: f32, content_y: f32, w: f32, h: f32) -> Rect {
-        Rect::new(x, HEADER + content_y - self.scroll, w, h)
-    }
-
-    #[cfg(feature = "device-widgets")]
-    fn visible(&self, content_y: f32, h: f32, top: f32, bottom: f32) -> bool {
-        let y = HEADER + content_y - self.scroll;
-        y + h >= top && y <= bottom
-    }
-
-    /// Which edge the sliding marker hugs.
-    fn mark_side(&self) -> MarkSide {
-        if self.mark_end {
-            MarkSide::End
-        } else {
-            MarkSide::Start
-        }
-    }
-
-    fn anchor(&self, id: u32) -> Option<Rect> {
-        lookup(&self.anchors, id)
-    }
-
-    fn top_hit(&self, x: f32, y: f32) -> Option<u32> {
-        hit_at(&self.hits, x, y)
-            .map(|hot| hot.id)
-            .filter(|id| *id != HEADER_PLATE)
-    }
-
-    fn drag_scroll(&mut self, y: f32) {
-        let thumb = self.anchor(SCROLL);
-        let Some(thumb) = thumb else {
-            return;
-        };
-        let track_top = HEADER + 8.0;
-        let track_h = (thumb.h + self.max_scroll).max(1.0);
-        let _ = track_h;
-        let travel = (self.max_scroll + thumb.h).max(1.0);
-        let next = y - self.scroll_grab - track_top;
-        let t = if travel - thumb.h <= 1.0 {
-            0.0
-        } else {
-            next / (travel - thumb.h)
-        };
-        self.scroll = (t.clamp(0.0, 1.0)) * self.max_scroll;
-    }
-
-    fn editing(&self) -> bool {
-        matches!(self.focus, Some(FIELD_NAME | FIELD_NOTE)) && !self.dialog && !self.popover
-    }
-
-    fn field_text_mut(&mut self, id: u32) -> Option<(&mut String, &mut usize)> {
-        match id {
-            FIELD_NAME => Some((&mut self.name, &mut self.caret_name)),
-            FIELD_NOTE => Some((&mut self.note, &mut self.caret_note)),
-            _ => None,
-        }
-    }
-
-    pub fn insert_char(&mut self, ch: char) -> bool {
-        if self.dialog || self.popover || ch.is_control() || !self.editing() {
-            return false;
-        }
-        let Some(id) = self.focus else {
-            return false;
-        };
-        let Some((text, caret)) = self.field_text_mut(id) else {
-            return false;
-        };
-        let index = (*caret).min(text.chars().count());
-        let byte = text
-            .char_indices()
-            .nth(index)
-            .map(|(offset, _)| offset)
-            .unwrap_or(text.len());
-        text.insert(byte, ch);
-        *caret = index + 1;
-        true
-    }
-
-    fn edit_key(&mut self, vk: u16) {
-        let Some(id) = self.focus else {
-            return;
-        };
-        let Some((text, caret)) = self.field_text_mut(id) else {
-            return;
-        };
-        let len = text.chars().count();
-        let index = (*caret).min(len);
-        match vk {
-            0x08 if index > 0 => {
-                let start = text
-                    .char_indices()
-                    .nth(index - 1)
-                    .map(|(offset, _)| offset)
-                    .unwrap_or(0);
-                let end = text
-                    .char_indices()
-                    .nth(index)
-                    .map(|(offset, _)| offset)
-                    .unwrap_or(text.len());
-                text.replace_range(start..end, "");
-                *caret = index - 1;
-            }
-            0x2e if index < len => {
-                let start = text
-                    .char_indices()
-                    .nth(index)
-                    .map(|(offset, _)| offset)
-                    .unwrap_or(text.len());
-                let end = text
-                    .char_indices()
-                    .nth(index + 1)
-                    .map(|(offset, _)| offset)
-                    .unwrap_or(text.len());
-                text.replace_range(start..end, "");
-            }
-            0x25 => *caret = index.saturating_sub(1),
-            0x27 => *caret = (index + 1).min(len),
-            0x24 => *caret = 0,
-            0x23 => *caret = len,
-            _ => {}
-        }
-    }
-
-    fn tip_visible(&self) -> bool {
-        self.anim.get(TrackId::new(TIP, CH_REVEAL)) > 0.02
-            || self.anim.get(TrackId::new(TIP, CH_ARM)) > 0.02
-    }
-
-    fn sync_tip(&mut self) {
-        let over = matches!(self.hover, Some(TIP) | Some(TIP_PLATE))
-            && !self.dialog
-            && !self.popover
-            && !self.tip_suppressed;
-        if self.tip_suppressed {
-            self.tip_closing = true;
-        }
-        if over && !self.tip_closing {
-            self.anim.set_goal(TrackId::new(TIP, CH_ARM), 1.0, TIP_ARM);
-            if self.anim.get(TrackId::new(TIP, CH_ARM)) > 0.98 {
-                self.anim
-                    .set_goal(TrackId::new(TIP, CH_REVEAL), 1.0, REVEAL);
-            }
-            return;
-        }
-        if self.anim.get(TrackId::new(TIP, CH_REVEAL)) > 0.02
-            || self.anim.get(TrackId::new(TIP, CH_ARM)) > 0.02
-        {
-            self.tip_closing = true;
-        }
-        if self.tip_closing {
-            self.anim
-                .set_goal(TrackId::new(TIP, CH_REVEAL), 0.0, REVEAL);
-            if self.anim.get(TrackId::new(TIP, CH_REVEAL)) < 0.02 {
-                self.anim.snap(TrackId::new(TIP, CH_ARM), 0.0);
-                self.tip_closing = false;
-                if !matches!(self.hover, Some(TIP) | Some(TIP_PLATE)) {
-                    self.tip_suppressed = false;
-                }
-            }
-        } else {
-            self.anim.snap(TrackId::new(TIP, CH_ARM), 0.0);
-        }
-    }
-
-    fn ensure_visible(&mut self, id: u32) {
-        let Some(rect) = self.anchor(id) else {
-            return;
-        };
-        let top = HEADER + 12.0;
-        let bottom = (self.view_h - 12.0).max(top + 40.0);
-        if rect.y < top {
-            self.scroll = (self.scroll - (top - rect.y)).max(0.0);
-        } else if rect.bottom() > bottom {
-            self.scroll = (self.scroll + rect.bottom() - bottom).min(self.max_scroll);
-        }
-    }
-
-    fn step_focus(&self, backward: bool) -> u32 {
-        let order: Vec<u32> = if self.dialog {
-            vec![DIALOG_CANCEL, DIALOG_OK]
-        } else if self.popover {
-            vec![POP_REFRESH, POP_DETAIL, POP_REMOVE]
-        } else {
-            FOCUS_ORDER.to_vec()
-        };
-        let current = self
-            .focus
-            .and_then(|id| order.iter().position(|item| *item == id));
-        let len = order.len().max(1);
-        let next = match current {
-            Some(index) if backward => (index + len - 1) % len,
-            Some(index) => (index + 1) % len,
-            None => 0,
-        };
-        order[next]
-    }
-
-    fn activate(&mut self, id: u32) {
-        match id {
-            THEME_SYSTEM => self.theme.mode = ThemeMode::System,
-            THEME_LIGHT => self.theme.mode = ThemeMode::Light,
-            THEME_DARK => self.theme.mode = ThemeMode::Dark,
-            10..=15 => {
-                let index = (id - ACCENT_BASE) as usize;
-                if let Some((color, name)) = ACCENTS.get(index) {
-                    self.theme.accent = *color;
-                    self.push_toast(format!("主题色已改为{name}"));
-                }
-            }
-            DPI_FOLLOW => self.dpi_choice = DpiChoice::Follow,
-            DPI_100 => self.dpi_choice = DpiChoice::Fixed(96),
-            DPI_125 => self.dpi_choice = DpiChoice::Fixed(120),
-            DPI_150 => self.dpi_choice = DpiChoice::Fixed(144),
-            DPI_175 => self.dpi_choice = DpiChoice::Fixed(168),
-            DPI_200 => self.dpi_choice = DpiChoice::Fixed(192),
-            BTN_SUBTLE => self.push_toast("次要点击".to_owned()),
-            BTN_PRIMARY => self.push_toast("主要点击".to_owned()),
-            BTN_DANGER => self.push_toast("危险点击".to_owned()),
-            BTN_DISABLED | DIALOG_PLATE | POP_PLATE | SCROLL => {}
-            ICON_ADD => self.push_toast("添加设备".to_owned()),
-            ICON_REFRESH => self.push_toast("已刷新".to_owned()),
-            ICON_CLOSE => self.push_toast("关闭".to_owned()),
-            ICON_MORE => self.push_toast("更多".to_owned()),
-            SWITCH => self.switch_on = !self.switch_on,
-            CHECK => self.checked = !self.checked,
-            TIP => self.push_toast("提示目标被点击".to_owned()),
-            100..=102 => self.nav = (id - NAV_BASE) as usize,
-            170..=172 => self.nav_row = (id - NAV_ROW_BASE) as usize,
-            MARK_START => self.mark_end = false,
-            MARK_END => self.mark_end = true,
-            OPEN_DIALOG => {
-                self.dialog = true;
-                self.popover = false;
-                self.focus = Some(DIALOG_OK);
-            }
-            OPEN_POPOVER => self.popover = !self.popover,
-            OPEN_TOAST => self.push_toast("这是一条提示".to_owned()),
-            DIALOG_OK => {
-                self.dialog = false;
-                self.push_toast("已确认".to_owned());
-            }
-            DIALOG_CANCEL => self.dialog = false,
-            POP_REFRESH | POP_DETAIL | POP_REMOVE => {
-                let label = match id {
-                    POP_REFRESH => "刷新电量",
-                    POP_DETAIL => "查看详情",
-                    _ => "从列表移除",
-                };
-                self.popover = false;
-                self.push_toast(label.to_owned());
-            }
-            #[cfg(feature = "device-widgets")]
-            140..=143 => {
-                let index = (id - DEVICE_BASE) as usize;
-                if let Some(sample) = DEVICES.get(index) {
-                    self.push_toast(format!("选中{}", sample.name));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn push_toast(&mut self, text: String) {
-        self.toast_seq = self.toast_seq.wrapping_add(1);
-        let id = TOAST_BASE + (self.toast_seq % 24);
-        self.anim.snap(TrackId::new(id, CH_REVEAL), 0.0);
-        self.toasts.push(Toast {
-            id,
-            text,
-            born: self.now,
-        });
-        if self.toasts.len() > 3 {
-            let extra = self.toasts.len() - 3;
-            self.toasts.drain(0..extra);
-        }
-    }
-
-    fn sync_goals(&mut self) {
-        self.theme.sync(&mut self.anim);
-        let hover = self.hover;
-        let press = self.press;
-        let focus = self.focus;
-        let down = self.pointer_down;
-        for id in LIVE {
-            let overlay = matches!(
-                *id,
-                DIALOG_OK | DIALOG_CANCEL | POP_REFRESH | POP_DETAIL | POP_REMOVE
-            );
-            let layer_ok = if self.dialog {
-                matches!(*id, DIALOG_OK | DIALOG_CANCEL)
-            } else if self.popover {
-                overlay || matches!(*id, OPEN_POPOVER)
-            } else {
-                !matches!(
-                    *id,
-                    DIALOG_OK | DIALOG_CANCEL | POP_REFRESH | POP_DETAIL | POP_REMOVE
+                row![
+                    View::button("右键 / 双击目标", Msg::BumpAction)
+                        .key("multi-target")
+                        .on_context_menu(Msg::TargetContextMenu)
+                        .on_double_click(Msg::TargetDoubleClick)
+                        .tooltip("支持左键、右键菜单事件与左键双击"),
+                    View::caption(format!(
+                        "点击 {} · 右键 {} · 双击 {}",
+                        state.clicks, state.context_clicks, state.double_clicks
+                    ))
+                    .key("target-stats"),
+                ]
+                .gap(12.0)
+                .align_items(Align::Center)
+                .stack_below(420.0),
+            ]
+            .gap(12.0),
+        ),
+        group_card(
+            "选择与开关",
+            "开关、双态/三态复选框与单选组",
+            col![
+                row![
+                    View::toggle(state.switch_on, Msg::ToggleSwitch).key("switch-standalone"),
+                    View::text(if state.switch_on {
+                        "开关：开启"
+                    } else {
+                        "开关：关闭"
+                    }),
+                    View::space(12.0),
+                    View::checkbox(state.checked, "双态复选框", Msg::ToggleCheck).key("check-two"),
+                    View::checkbox_mark(state.tri_state, "三态复选框", Msg::CycleMixed)
+                        .key("check-mixed")
+                        .tooltip("点击在 Off / On / Mixed 之间循环"),
+                ]
+                .gap(10.0)
+                .align_items(Align::Center)
+                .stack_below(520.0),
+                View::switch_row(
+                    "整行可点击开关",
+                    "SwitchRow 作为单个可聚焦控件参与 Tab 和 UIA",
+                    state.switch_row_on,
+                    Msg::ToggleSwitchRow,
                 )
-            };
-            let disabled = *id == BTN_DISABLED;
-            let hovered = hover == Some(*id) && layer_ok && !disabled;
-            let pressed = if *id == SLIDER {
-                self.capture == Some(SLIDER)
-            } else {
-                down && press == Some(*id) && hover == Some(*id) && layer_ok && !disabled
-            };
-            let focused = self.keyboard_focus && focus == Some(*id) && layer_ok && !disabled;
-            sync_visual(&mut self.anim, *id, hovered, pressed, focused, disabled);
-        }
-        self.anim.set_goal(
-            TrackId::new(SWITCH, CH_VALUE),
-            if self.switch_on { 1.0 } else { 0.0 },
-            KNOB,
-        );
-        self.anim.set_goal(
-            TrackId::new(CHECK, CH_VALUE),
-            if self.checked { 1.0 } else { 0.0 },
-            KNOB,
-        );
-        self.anim
-            .set_goal(TrackId::new(NAV_PILL, CH_VALUE), self.nav as f32, RAIL);
-        self.anim.set_goal(
-            TrackId::new(DIALOG_TRACK, CH_REVEAL),
-            if self.dialog { 1.0 } else { 0.0 },
-            REVEAL,
-        );
-        self.anim.set_goal(
-            TrackId::new(POP_TRACK, CH_REVEAL),
-            if self.popover { 1.0 } else { 0.0 },
-            REVEAL,
-        );
-        self.sync_tip();
-        for toast in &self.toasts {
-            let age = self.now.saturating_duration_since(toast.born).as_secs_f32();
-            let goal = if age < 2.2 { 1.0 } else { 0.0 };
-            self.anim
-                .set_goal(TrackId::new(toast.id, CH_REVEAL), goal, REVEAL);
-        }
-    }
-
-    fn reap_toasts(&mut self, now: Instant) {
-        self.toasts.retain(|toast| {
-            let age = now.saturating_duration_since(toast.born).as_secs_f32();
-            let reveal = self.anim.get(TrackId::new(toast.id, CH_REVEAL));
-            age < 2.7 || reveal > 0.02
-        });
-    }
+                .padding_xy(8.0, 6.0)
+                .key("switch-row"),
+                View::divider(),
+                View::caption(format!(
+                    "单选组（当前：{}）",
+                    DENSITY_OPTIONS[state.density]
+                )),
+                View::radio_group(
+                    state.density,
+                    DENSITY_OPTIONS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, label)| (*label, Msg::PickDensity(i))),
+                ),
+            ]
+            .gap(10.0),
+        ),
+        group_card(
+            "进度、加载与徽章",
+            "滑块与进度条联动、按需启停 Spinner 与语义徽章",
+            col![
+                row![
+                    View::slider(state.progress, Msg::SetProgress)
+                        .key("progress-slider")
+                        .grow(1.0),
+                    View::badge(format!("{pct}%"), BadgeTone::Accent).key("progress-badge"),
+                ]
+                .gap(12.0)
+                .align_items(Align::Center),
+                View::progress(state.progress),
+                row![
+                    View::button(
+                        if state.spinner_on {
+                            "停止 Spinner"
+                        } else {
+                            "启动 Spinner"
+                        },
+                        Msg::ToggleSpinner,
+                    )
+                    .key("spinner-toggle"),
+                    if state.spinner_on {
+                        row![View::spinner(), View::caption("加载动画运行中")]
+                            .gap(8.0)
+                            .align_items(Align::Center)
+                    } else {
+                        View::caption("空闲状态（不占用帧动画）")
+                    },
+                ]
+                .gap(12.0)
+                .align_items(Align::Center),
+                View::wrap_row()
+                    .gap(8.0)
+                    .row_gap(6.0)
+                    .child(View::badge("Neutral 默认", BadgeTone::Neutral))
+                    .child(View::badge("Accent 强调", BadgeTone::Accent))
+                    .child(View::badge("Success 成功", BadgeTone::Success))
+                    .child(View::badge("Warn 警告", BadgeTone::Warn))
+                    .child(View::badge("Danger 危险", BadgeTone::Danger)),
+            ]
+            .gap(12.0),
+        ),
+    ]
+    .gap(14.0)
 }
 
-fn lookup(anchors: &[(u32, Rect)], id: u32) -> Option<Rect> {
-    anchors
+fn page_forms(state: &State) -> View<Msg> {
+    let parsed_hex = parse_hex_rgb(&state.hex_color);
+    let preview_rgb = parsed_hex.unwrap_or([0x88, 0x88, 0x88]);
+
+    #[cfg(feature = "text-area")]
+    let note_section = {
+        let chars = state.note.chars().count();
+        let lines = state.note.lines().count().max(1);
+        group_card(
+            "多行文本编辑器",
+            "支持光标选区、剪贴板与 IME 预编辑",
+            col![
+                View::text_area(&state.note, "输入多行文本...", Msg::EditNote)
+                    .key("form-note")
+                    .height(110.0),
+                View::caption(format!("共 {chars} 字符 · {lines} 行")),
+            ]
+            .gap(8.0),
+        )
+    };
+    #[cfg(not(feature = "text-area"))]
+    let note_section = group_card(
+        "多行文本编辑器",
+        "",
+        View::caption("当前构建未启用 `text-area` feature，多行编辑器已按特性裁剪。"),
+    );
+
+    col![
+        group_card(
+            "单行输入与过滤",
+            "普通输入、数字过滤与十六进制色值",
+            col![
+                View::setting_row(
+                    "显示名称",
+                    "普通文本输入",
+                    View::text_input(&state.name, "输入名称", Msg::EditName)
+                        .key("form-name")
+                        .width(200.0),
+                ),
+                View::setting_row(
+                    "监听端口",
+                    "TextFilter::Digits 仅允许数字",
+                    View::text_input(&state.port, "1-65535", Msg::EditPort)
+                        .text_filter(TextFilter::Digits)
+                        .key("form-port")
+                        .width(140.0),
+                ),
+                View::setting_row(
+                    "自定义强调色",
+                    "TextFilter::HexColor，输入 6 位十六进制",
+                    row![
+                        View::swatch(preview_rgb),
+                        View::text_input(&state.hex_color, "3B82F6", Msg::EditHex)
+                            .text_filter(TextFilter::HexColor)
+                            .key("form-hex")
+                            .width(108.0),
+                        View::button("应用", Msg::ApplyHexAccent)
+                            .disabled(parsed_hex.is_none())
+                            .key("apply-hex"),
+                    ]
+                    .gap(8.0)
+                    .align_items(Align::Center),
+                ),
+            ]
+            .gap(12.0),
+        ),
+        note_section,
+        group_card(
+            "下拉选择对比",
+            "内联展开 vs 悬浮层弹出",
+            col![
+                View::setting_row(
+                    "内联 Select",
+                    "展开时会推动下方行，但永不遮挡其他控件",
+                    View::select(
+                        state.select_idx,
+                        state.select_open,
+                        Msg::ToggleSelect,
+                        FORMAT_OPTIONS
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| (*label, Msg::PickSelect(i))),
+                    )
+                    .key("inline-select")
+                    .width(160.0),
+                ),
+                View::setting_row(
+                    "悬浮 Dropdown",
+                    "浮层弹出，不引发布局回流，支持 Esc/点外关闭",
+                    View::dropdown(
+                        state.dropdown_idx,
+                        state.dropdown_open,
+                        Msg::ToggleDropdown,
+                        FORMAT_OPTIONS
+                            .iter()
+                            .enumerate()
+                            .map(|(i, label)| (*label, Msg::PickDropdown(i))),
+                    )
+                    .key("float-dropdown")
+                    .width(160.0),
+                ),
+            ]
+            .gap(12.0),
+        ),
+        group_card(
+            "空状态预览",
+            "View::empty_state 居中占位组件",
+            col![
+                View::button(
+                    if state.show_empty {
+                        "隐藏空状态卡片"
+                    } else {
+                        "显示空状态卡片"
+                    },
+                    Msg::ToggleEmptyPreview,
+                )
+                .key("toggle-empty"),
+                if state.show_empty {
+                    View::empty_state("暂无匹配记录", "调整筛选条件或添加一条新内容")
+                } else {
+                    View::caption("点击按钮预览居中空状态效果。")
+                },
+            ]
+            .gap(10.0),
+        ),
+    ]
+    .gap(14.0)
+}
+
+fn page_layout(state: &State) -> View<Msg> {
+    let selected_count = state.selected_tags.iter().filter(|on| **on).count();
+
+    #[cfg(feature = "virtual-list")]
+    let list_section = {
+        let picked = state.selected_row;
+        let summary = picked.map_or_else(
+            || "点击任意行选中（仅构建可见行 + 缓冲）".to_owned(),
+            |i| format!("已选中虚拟列表第 #{i} 行"),
+        );
+        group_card(
+            "10,000 行虚拟列表",
+            "View::virtual_list 按视口按需构建与绘制",
+            col![
+                View::caption(summary).key("vlist-status"),
+                View::virtual_list(10_000, 34.0, move |i| {
+                    let text = format!("虚拟条目 #{i:04}");
+                    let btn = if picked == Some(i) {
+                        View::primary_button(text, Msg::SelectRow(i))
+                    } else {
+                        View::button(text, Msg::SelectRow(i))
+                    };
+                    btn.key(format!("vrow-{i}")).height(34.0)
+                })
+                .height(210.0)
+                .key("vlist"),
+            ]
+            .gap(8.0),
+        )
+    };
+    #[cfg(not(feature = "virtual-list"))]
+    let list_section = group_card(
+        "10,000 行虚拟列表",
+        "",
+        View::caption("当前构建未启用 `virtual-list` feature，虚拟列表已按特性裁剪。"),
+    );
+
+    col![
+        group_card(
+            "Wrap Row 自动换行标签",
+            "空间不足时自动折行并保留 row_gap",
+            col![
+                View::wrap_row()
+                    .gap(8.0)
+                    .row_gap(8.0)
+                    .children(TAGS.iter().enumerate().map(|(i, label)| {
+                        let btn = if state.selected_tags[i] {
+                            View::primary_button(*label, Msg::ToggleTag(i))
+                        } else {
+                            View::button(*label, Msg::ToggleTag(i))
+                        };
+                        btn.key(format!("tag-{i}"))
+                    })),
+                View::caption(format!("已启用 {selected_count} / {} 个标签", TAGS.len())),
+            ]
+            .gap(10.0),
+        ),
+        group_card(
+            "AutoGrid 与固定 3 列 Grid",
+            "自适应列数网格与等宽三列网格",
+            col![
+                View::auto_grid(170.0)
+                    .gap(10.0)
+                    .row_gap(10.0)
+                    .child(metric_card("构建方式", "声明式 App"))
+                    .child(metric_card("渲染后端", "D2D / DirectWrite"))
+                    .child(metric_card("无障碍", "AccessKit / UIA")),
+                View::grid(3)
+                    .gap(8.0)
+                    .row_gap(8.0)
+                    .child(View::badge("Col 1", BadgeTone::Neutral))
+                    .child(View::badge("Col 2", BadgeTone::Accent))
+                    .child(View::badge("Col 3", BadgeTone::Success)),
+            ]
+            .gap(12.0),
+        ),
+        group_card(
+            "局部滚动区域（ScrollArea）",
+            "独立维护滚动偏移，到底后冒泡给外层页面",
+            View::scroll_area(
+                col![]
+                    .gap(6.0)
+                    .padding(10.0)
+                    .children((1..=12).map(|i| View::text(format!("局部滚动示例行 #{i}")))),
+            )
+            .height(110.0)
+            .key("local-scroll"),
+        ),
+        list_section,
+    ]
+    .gap(14.0)
+}
+
+fn metric_card(title: &str, value: &str) -> View<Msg> {
+    View::card(col![View::caption(title), View::text(value)].gap(4.0)).padding(12.0)
+}
+
+fn page_overlays(state: &State, ctx: &mut ViewContext<'_>) -> View<Msg> {
+    let reveal_goal = if state.reveal_shown { 1.0 } else { 0.0 };
+    let reveal = ctx.animate("overlay-reveal", reveal_goal, Motion::ease_out(220));
+
+    let image_view = match &state.preview_image {
+        Some(data) => View::image(data.clone())
+            .image_fit(state.image_fit)
+            .width(196.0)
+            .height(112.0),
+        None => View::caption("示例位图生成失败"),
+    };
+
+    #[cfg(feature = "dialog")]
+    let modal_row = row![
+        View::primary_button("响应式 Modal (Ctrl+M)", Msg::ToggleModal).key("open-modal"),
+        View::button("确认 Dialog", Msg::OpenDialog(false)).key("open-dialog"),
+        View::danger_button("危险 Dialog", Msg::OpenDialog(true)).key("open-danger-dialog"),
+    ]
+    .gap(8.0);
+    #[cfg(not(feature = "dialog"))]
+    let modal_row = View::caption("当前构建未启用 `dialog` feature，Modal 与 Dialog 已裁剪。");
+
+    let pop_content = col![
+        View::caption("浮动 Popover 菜单"),
+        View::button("刷新指标", Msg::PopoverAction("刷新指标")).key("pop-refresh"),
+        View::button("复制摘要", Msg::PopoverAction("复制摘要")).key("pop-copy"),
+        View::danger_button("关闭浮层", Msg::ClosePopover).key("pop-close"),
+    ]
+    .padding(10.0)
+    .gap(6.0)
+    .width(180.0);
+
+    col![
+        group_card(
+            "浮层与模态框",
+            "Popover、Toast、响应式 Modal 与命令式 Dialog",
+            col![
+                row![
+                    View::popover(
+                        state.popover_open,
+                        Msg::ClosePopover,
+                        View::button("打开 Popover", Msg::TogglePopover).key("open-popover"),
+                        pop_content,
+                    ),
+                    View::button("弹出 Toast", Msg::TriggerToast).key("trigger-toast"),
+                ]
+                .gap(10.0)
+                .align_items(Align::Center),
+                modal_row,
+            ]
+            .gap(12.0),
+        ),
+        group_card(
+            "图片与适配模式（ImageData）",
+            "RGBA 位图按内容 key 缓存于 Direct2D",
+            row![
+                View::card(image_view).padding(8.0),
+                col![
+                    View::caption("注：当前 ImageFit 仅提供 Contain / Fill，暂无 Cover。"),
+                    View::radio_group(
+                        usize::from(state.image_fit == ImageFit::Fill),
+                        [
+                            ("Contain 保持比例", Msg::SetImageFit(ImageFit::Contain)),
+                            ("Fill 拉伸填满", Msg::SetImageFit(ImageFit::Fill)),
+                        ],
+                    ),
+                ]
+                .gap(8.0)
+                .grow(1.0),
+            ]
+            .gap(12.0)
+            .align_items(Align::Center)
+            .stack_below(420.0),
+        ),
+        group_card(
+            "异步任务与命名动效",
+            "Context::spawn 后台线程与 ViewContext::animate 轨道",
+            col![
+                row![
+                    View::button(
+                        if state.busy {
+                            "任务执行中..."
+                        } else {
+                            "运行后台任务"
+                        },
+                        Msg::StartJob,
+                    )
+                    .disabled(state.busy)
+                    .key("run-job"),
+                    if state.busy {
+                        View::spinner()
+                    } else {
+                        View::badge(format!("已完成 {}", state.jobs_done), BadgeTone::Success)
+                            .key("jobs-badge")
+                    },
+                    View::spacer(),
+                    View::button(
+                        if state.reveal_shown {
+                            "收起动画卡片"
+                        } else {
+                            "展开动画卡片"
+                        },
+                        Msg::ToggleRevealCard,
+                    )
+                    .key("toggle-reveal"),
+                ]
+                .gap(10.0)
+                .align_items(Align::Center),
+                View::card(
+                    col![
+                        View::text("ViewContext::animate 命名轨道"),
+                        View::caption("通过 opacity 与 translate_y 协同插值，并自动同步命中区域。"),
+                    ]
+                    .gap(4.0),
+                )
+                .padding(12.0)
+                .opacity(reveal)
+                .translate_y((1.0 - reveal) * 10.0),
+            ]
+            .gap(10.0),
+        ),
+    ]
+    .gap(14.0)
+}
+
+fn page_system(state: &State) -> View<Msg> {
+    #[cfg(feature = "file-dialog")]
+    let file_dialog_section = group_card(
+        "原生文件对话框（file-dialog）",
+        "STA COM 对话框，在后台线程执行不阻塞 UI",
+        col![
+            row![
+                View::button("打开文件...", Msg::OpenFile).key("fd-open"),
+                View::button("保存文件...", Msg::SaveFile).key("fd-save"),
+                View::button("选择目录...", Msg::PickFolder).key("fd-folder"),
+            ]
+            .gap(8.0),
+            View::caption(format!("最近选择：{}", state.last_picked)).key("fd-result"),
+        ]
+        .gap(10.0),
+    );
+    #[cfg(not(feature = "file-dialog"))]
+    let file_dialog_section = group_card(
+        "原生文件对话框（file-dialog）",
+        "",
+        View::caption("当前构建未启用 `file-dialog` feature。"),
+    );
+
+    #[cfg(feature = "file-drop")]
+    let file_drop_section = {
+        let content = if state.dropped_files.is_empty() {
+            View::caption("把资源管理器中的任意文件拖进窗口即可在此列出路径。")
+        } else {
+            col![]
+                .gap(4.0)
+                .children(state.dropped_files.iter().map(|p| View::mono(p.clone())))
+        };
+        group_card("文件拖放（file-drop）", "WM_DROPFILES 可选特性", content)
+    };
+    #[cfg(not(feature = "file-drop"))]
+    let file_drop_section = group_card(
+        "文件拖放（file-drop）",
+        "",
+        View::caption("当前构建未启用 `file-drop` feature。"),
+    );
+
+    col![
+        group_card(
+            "多窗口与宿主命令",
+            "同线程多窗口共享消息泵与渲染工厂",
+            col![
+                row![
+                    View::primary_button("打开独立子窗口", Msg::OpenChildWindow)
+                        .key("open-child-window"),
+                    View::button("更新主窗口标题", Msg::UpdateWindowTitle).key("update-title"),
+                    View::button("最小化窗口", Msg::MinimizeWindow).key("minimize-win"),
+                ]
+                .gap(8.0),
+                View::caption(format!(
+                    "已打开子窗口次数：{} · 当前标题：{}",
+                    state.child_windows, state.custom_title
+                ))
+                .key("system-stats"),
+            ]
+            .gap(10.0),
+        ),
+        file_dialog_section,
+        file_drop_section,
+        group_card(
+            "最近事件日志",
+            "记录最近 24 条交互与系统事件",
+            View::scroll_area(
+                col![].gap(4.0).padding(10.0).children(
+                    state
+                        .logs
+                        .iter()
+                        .rev()
+                        .map(|line| View::caption(line.clone()))
+                ),
+            )
+            .height(140.0)
+            .key("event-log"),
+        ),
+    ]
+    .gap(14.0)
+}
+
+fn view(state: &State, ctx: &mut ViewContext<'_>) -> View<Msg> {
+    let nav_items = PAGES
         .iter()
-        .find(|(key, _)| *key == id)
-        .map(|(_, rect)| *rect)
+        .map(|(page, label)| (*label, Msg::SelectPage(*page)));
+    let content = match state.page {
+        Page::Controls => page_controls(state),
+        Page::Forms => page_forms(state),
+        Page::Layout => page_layout(state),
+        Page::Overlays => page_overlays(state, ctx),
+        Page::System => page_system(state),
+    };
+
+    let body = if ctx.size().width >= 760.0 {
+        let rail = col![
+            View::caption("组件分类"),
+            View::navigation(state.page.index(), nav_items),
+            View::divider(),
+            View::caption("Ctrl+1..5 切页"),
+            View::caption("Ctrl+T 切主题"),
+            View::caption("F2 调试网格"),
+        ]
+        .gap(10.0)
+        .width(164.0)
+        .shrink(0.0);
+        row![rail, content.max_width(780.0).grow(1.0)]
+            .gap(20.0)
+            .align_items(Align::Start)
+    } else {
+        col![View::tabs(state.page.index(), nav_items), content].gap(12.0)
+    };
+
+    let shell = col![header_bar(state), body].padding(20.0).gap(16.0);
+
+    #[cfg(feature = "dialog")]
+    let shell = shell.with_modal(
+        state.modal_open,
+        Msg::CloseModal,
+        col![
+            View::title("响应式 Modal"),
+            View::caption("弹窗内容实时绑定应用状态，背景点击与滚动已锁定。"),
+            View::text_input(&state.modal_note, "输入备注", Msg::EditModalNote).key("modal-input"),
+            row![
+                View::spacer(),
+                View::primary_button("完成", Msg::CloseModal).key("modal-done"),
+            ],
+        ]
+        .padding(20.0)
+        .gap(12.0),
+    );
+
+    shell
 }
 
-fn remember(anchors: &mut Vec<(u32, Rect)>, id: u32, rect: Rect) {
-    if let Some(slot) = anchors.iter_mut().find(|(key, _)| *key == id) {
-        slot.1 = rect;
-        return;
+fn child_window_scene(index: usize) -> Box<dyn ningora::frame::Scene> {
+    #[derive(Clone)]
+    enum ChildMsg {
+        Add,
+        Reset,
+        Edit(String),
+        Close,
     }
-    anchors.push((id, rect));
+    struct ChildState {
+        count: i32,
+        note: String,
+    }
+
+    App::new(
+        format!("Ningora 子窗口 #{index}"),
+        ChildState {
+            count: 0,
+            note: "独立状态、独立消息循环回调".to_owned(),
+        },
+    )
+    .size(380, 260)
+    .min_size(280, 200)
+    .view(move |s| {
+        col![
+            View::title(format!("便签子窗口 #{index}")),
+            View::text_input(&s.note, "随便写点什么...", ChildMsg::Edit).key("child-note"),
+            row![
+                View::badge(format!("计数 {}", s.count), BadgeTone::Accent),
+                View::spacer(),
+                View::button("归零", ChildMsg::Reset),
+                View::primary_button("+1", ChildMsg::Add),
+            ]
+            .gap(8.0)
+            .align_items(Align::Center),
+            View::spacer(),
+            row![View::spacer(), View::button("关闭此窗口", ChildMsg::Close),],
+        ]
+        .padding(20.0)
+        .gap(12.0)
+    })
+    .update_with(|s, msg, ctx| match msg {
+        ChildMsg::Add => s.count += 1,
+        ChildMsg::Reset => s.count = 0,
+        ChildMsg::Edit(text) => s.note = text,
+        ChildMsg::Close => ctx.close(),
+    })
+    .into_scene()
 }
 
-impl Scene for Gallery {
-    fn title(&self) -> &str {
-        "Ningora 组件库"
+fn update(state: &mut State, msg: Msg, ctx: &mut Context<Msg>) {
+    match msg {
+        Msg::SelectPage(page) => {
+            state.page = page;
+            state.popover_open = false;
+            state.dropdown_open = false;
+            state.select_open = false;
+        }
+        Msg::SetTheme(mode) => {
+            state.theme_mode = mode;
+            ctx.set_theme(mode);
+            state.log(format!("切换主题模式：{:?}", mode));
+        }
+        Msg::CycleTheme => {
+            let next = match state.theme_mode {
+                ThemeMode::System => ThemeMode::Light,
+                ThemeMode::Light => ThemeMode::Dark,
+                ThemeMode::Dark => ThemeMode::System,
+            };
+            state.theme_mode = next;
+            ctx.set_theme(next);
+            state.log(format!("快捷键切换主题：{:?}", next));
+        }
+        Msg::SetAccent(rgb) => {
+            state.accent = rgb;
+            ctx.set_accent(rgb);
+            state.hex_color = format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            state.log(format!("切换主题色：#{}", state.hex_color));
+        }
+        Msg::BumpAction => state.clicks += 1,
+        Msg::TargetContextMenu => {
+            state.context_clicks += 1;
+            state.log("触发右键菜单事件");
+        }
+        Msg::TargetDoubleClick => {
+            state.double_clicks += 1;
+            state.log("触发左键双击事件");
+        }
+        Msg::ToggleSwitch => state.switch_on = !state.switch_on,
+        Msg::ToggleSwitchRow => state.switch_row_on = !state.switch_row_on,
+        Msg::ToggleCheck => state.checked = !state.checked,
+        Msg::CycleMixed => {
+            state.tri_state = match state.tri_state {
+                CheckMark::Off => CheckMark::On,
+                CheckMark::On => CheckMark::Mixed,
+                CheckMark::Mixed => CheckMark::Off,
+            };
+        }
+        Msg::PickDensity(i) => state.density = i,
+        Msg::SetProgress(value) => state.progress = value.clamp(0.0, 1.0),
+        Msg::ToggleSpinner => state.spinner_on = !state.spinner_on,
+        Msg::EditName(value) => state.name = value,
+        Msg::EditPort(value) => state.port = value,
+        Msg::EditHex(value) => state.hex_color = value,
+        Msg::ApplyHexAccent => {
+            if let Some(rgb) = parse_hex_rgb(&state.hex_color) {
+                state.accent = rgb;
+                ctx.set_accent(rgb);
+                ctx.toast(format!(
+                    "已应用强调色 #{:02X}{:02X}{:02X}",
+                    rgb[0], rgb[1], rgb[2]
+                ));
+            }
+        }
+        #[cfg(feature = "text-area")]
+        Msg::EditNote(value) => state.note = value,
+        Msg::ToggleSelect => state.select_open = !state.select_open,
+        Msg::PickSelect(i) => {
+            state.select_idx = i;
+            state.select_open = false;
+        }
+        Msg::ToggleDropdown => state.dropdown_open = !state.dropdown_open,
+        Msg::PickDropdown(i) => {
+            state.dropdown_idx = i;
+            state.dropdown_open = false;
+        }
+        Msg::ToggleEmptyPreview => state.show_empty = !state.show_empty,
+        Msg::ToggleTag(i) => {
+            if let Some(slot) = state.selected_tags.get_mut(i) {
+                *slot = !*slot;
+            }
+        }
+        #[cfg(feature = "virtual-list")]
+        Msg::SelectRow(i) => state.selected_row = Some(i),
+        Msg::SetImageFit(fit) => state.image_fit = fit,
+        Msg::TogglePopover => state.popover_open = !state.popover_open,
+        Msg::ClosePopover => state.popover_open = false,
+        Msg::PopoverAction(name) => {
+            state.popover_open = false;
+            ctx.toast(format!("已执行：{name}"));
+            state.log(format!("Popover 动作：{name}"));
+        }
+        Msg::ToggleRevealCard => state.reveal_shown = !state.reveal_shown,
+        Msg::TriggerToast => ctx.toast("这是一条来自 Context::toast 的状态提示"),
+        Msg::StartJob => {
+            if state.busy {
+                return;
+            }
+            state.busy = true;
+            let next_count = state.jobs_done + 1;
+            if ctx
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(40));
+                    Msg::JobFinished(next_count)
+                })
+                .is_err()
+            {
+                state.busy = false;
+                ctx.toast("启动后台任务失败");
+            }
+        }
+        Msg::JobFinished(count) => {
+            state.busy = false;
+            state.jobs_done = count;
+            ctx.toast(format!("后台任务 #{count} 已完成"));
+            state.log(format!("后台任务 #{count} 返回结果"));
+        }
+        #[cfg(feature = "dialog")]
+        Msg::ToggleModal => state.modal_open = !state.modal_open,
+        #[cfg(feature = "dialog")]
+        Msg::CloseModal => state.modal_open = false,
+        #[cfg(feature = "dialog")]
+        Msg::EditModalNote(value) => state.modal_note = value,
+        #[cfg(feature = "dialog")]
+        Msg::OpenDialog(danger) => {
+            let dialog = if danger {
+                Dialog::new("执行危险操作？")
+                    .description("演示 danger 样式与默认聚焦取消按钮。")
+                    .confirm("确认执行", Msg::DialogConfirmed(true))
+                    .cancel("取消", Msg::DialogCanceled)
+                    .danger()
+            } else {
+                Dialog::new("确认保存更改？")
+                    .description("演示命令式 Context::dialog 双按钮弹窗。")
+                    .confirm("确定", Msg::DialogConfirmed(false))
+                    .cancel("取消", Msg::DialogCanceled)
+            };
+            ctx.dialog(dialog);
+        }
+        #[cfg(feature = "dialog")]
+        Msg::DialogConfirmed(danger) => {
+            let label = if danger {
+                "危险确认"
+            } else {
+                "普通确认"
+            };
+            ctx.toast(format!("已确认：{label}"));
+            state.log(format!("Dialog 确认：{label}"));
+        }
+        #[cfg(feature = "dialog")]
+        Msg::DialogCanceled => state.log("Dialog 已取消"),
+        Msg::OpenChildWindow => {
+            state.child_windows += 1;
+            let idx = state.child_windows;
+            ctx.open_window(child_window_scene(idx));
+            state.log(format!("请求打开子窗口 #{idx}"));
+        }
+        Msg::UpdateWindowTitle => {
+            state.title_count += 1;
+            let title = format!("Ningora 组件展示 (#{})", state.title_count);
+            state.custom_title = title.clone();
+            ctx.set_title(title);
+        }
+        Msg::MinimizeWindow => ctx.minimize(),
+        #[cfg(feature = "file-dialog")]
+        Msg::OpenFile => {
+            let _started = ctx.open_file(
+                "选择文件",
+                vec![("所有文件".into(), "*.*".into())],
+                |picked| Msg::FilePicked("打开文件", picked),
+            );
+        }
+        #[cfg(feature = "file-dialog")]
+        Msg::SaveFile => {
+            let _started = ctx.save_file(
+                "保存文件",
+                "demo.txt",
+                vec![("文本文件".into(), "*.txt".into())],
+                |picked| Msg::FilePicked("保存文件", picked),
+            );
+        }
+        #[cfg(feature = "file-dialog")]
+        Msg::PickFolder => {
+            let _started =
+                ctx.pick_folder("选择目录", |picked| Msg::FilePicked("选择目录", picked));
+        }
+        #[cfg(feature = "file-dialog")]
+        Msg::FilePicked(action, picked) => {
+            let desc = picked
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "用户已取消".to_owned());
+            state.last_picked = format!("{action} → {desc}");
+            state.log(state.last_picked.clone());
+        }
+        #[cfg(feature = "file-drop")]
+        Msg::FilesDropped(paths) => {
+            let count = paths.len();
+            state.dropped_files = paths.into_iter().map(|p| p.display().to_string()).collect();
+            state.page = Page::System;
+            ctx.toast(format!("收到拖放文件 {count} 个"));
+            state.log(format!("拖放接收 {count} 个文件"));
+        }
     }
+}
 
-    fn class_name(&self) -> &str {
-        "NingoraGallery"
-    }
+pub fn run() -> ningora::Result<()> {
+    app().run()
+}
 
-    fn design_size(&self) -> (f32, f32) {
-        (1120.0, 760.0)
-    }
+fn app() -> BoxedApp<State, Msg> {
+    let builder = App::new("Ningora 组件展示", State::default())
+        .size(960, 700)
+        .min_size(520, 420)
+        .on_key(|vk, mods| {
+            if !mods.ctrl || mods.alt || mods.win {
+                return None;
+            }
+            if (0x31..=0x35).contains(&vk) {
+                return Page::from_index((vk - 0x31) as usize).map(Msg::SelectPage);
+            }
+            if vk == 0x54 {
+                return Some(Msg::CycleTheme);
+            }
+            #[cfg(feature = "dialog")]
+            if vk == 0x4D {
+                return Some(Msg::ToggleModal);
+            }
+            None
+        });
 
-    fn attach(&mut self, _hwnd: isize) {}
+    #[cfg(feature = "backdrop")]
+    let builder = builder.backdrop(Backdrop::Mica);
 
-    fn preferred_dpi(&self) -> Option<u32> {
-        Some(Gallery::desired_dpi(self))
-    }
+    #[cfg(feature = "file-drop")]
+    let builder = builder.on_drop_files(|paths| Some(Msg::FilesDropped(paths)));
 
-    fn set_dpi(&mut self, dpi: u32) {
-        self.set_system_dpi(dpi);
-    }
-
-    fn set_system_light(&mut self, light: bool) {
-        Gallery::set_system_light(self, light);
-    }
-
-    fn set_system_contrast(&mut self, contrast: Option<ningora::theme::Palette>) {
-        Gallery::set_system_contrast(self, contrast);
-    }
-
-    fn hand_cursor(&self) -> bool {
-        Gallery::hand_cursor(self)
-    }
-
-    fn dark_caption(&self) -> bool {
-        self.theme.palette(&self.anim).dark
-    }
-
-    fn frame(&mut self, dt: f32) -> bool {
-        Gallery::frame(self, Instant::now(), dt)
-    }
-
-    fn wants_frames(&self) -> bool {
-        Gallery::wants_frames(self)
-    }
-
-    fn pointer_move(&mut self, x: f32, y: f32) -> bool {
-        Gallery::pointer_move(self, x, y)
-    }
-
-    fn pointer_leave(&mut self) {
-        Gallery::pointer_leave(self);
-    }
-
-    fn pointer_down(&mut self, x: f32, y: f32) -> bool {
-        Gallery::pointer_down(self, x, y)
-    }
-
-    fn pointer_up(&mut self, x: f32, y: f32) -> bool {
-        Gallery::pointer_up(self, x, y)
-    }
-
-    fn wheel(&mut self, delta: i32) {
-        Gallery::wheel(self, delta);
-    }
-
-    fn key(&mut self, vk: u16, shift: bool) -> bool {
-        Gallery::key(self, vk, shift)
-    }
-
-    fn insert_char(&mut self, ch: char) -> bool {
-        Gallery::insert_char(self, ch)
-    }
-
-    fn paint(&mut self, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32) {
-        Gallery::paint(self, target, fonts, w, h);
-    }
+    builder.view_with(view).update_with(update).boxed()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ningora::anim::{TrackId, CH_REVEAL};
+    use ningora::debug::IssueKind;
 
-    #[test]
-    fn accent_and_dpi_clicks() {
-        let mut gallery = Gallery::new(false, 144);
-        gallery.hits = vec![Hot {
-            id: ACCENT_BASE + 1,
-            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
-            disabled: false,
-            kind: HotKind::Click,
-        }];
-        gallery.pointer_down(4.0, 4.0);
-        gallery.pointer_up(4.0, 4.0);
-        assert_eq!(gallery.theme.accent, ACCENTS[1].0);
-        gallery.hits = vec![Hot {
-            id: DPI_150,
-            rect: Rect::new(0.0, 0.0, 20.0, 20.0),
-            disabled: false,
-            kind: HotKind::Click,
-        }];
-        gallery.pointer_down(4.0, 4.0);
-        gallery.pointer_up(4.0, 4.0);
-        assert_eq!(gallery.desired_dpi(), 144);
-        assert_eq!(gallery.dpi_choice, DpiChoice::Fixed(144));
+    fn assert_no_duplicate_keys<S: 'static, M: Clone + 'static>(
+        app: &ningora::testing::TestApp<S, M>,
+    ) {
+        let duplicates: Vec<_> = app
+            .snapshot()
+            .issues
+            .into_iter()
+            .filter(|issue| issue.kind == IssueKind::DuplicateKey)
+            .collect();
+        assert!(
+            duplicates.is_empty(),
+            "duplicate keys found: {duplicates:?}"
+        );
     }
 
     #[test]
-    fn a_settled_gallery_asks_for_no_frames() {
-        // The window arms its frame timer off this answer, so a static page must
-        // never keep the frame loop alive.
-        let mut gallery = Gallery::new(false, 96);
-        let mut now = Instant::now();
-        let mut frames = 0;
-        while gallery.frame(now, 0.016) && frames < 600 {
-            now += std::time::Duration::from_millis(16);
-            frames += 1;
-        }
-        assert!(frames < 600, "the entry animation must finish, not loop");
-        assert!(!gallery.wants_frames(), "a settled gallery must stay still");
+    fn navigation_shortcuts_theme_and_responsive_layout() -> ningora::Result<()> {
+        let mut app = app().test();
+        assert_no_duplicate_keys(&app);
 
-        // Opening a dialog brings frames back, and closing it settles again.
-        gallery.dialog = true;
-        assert!(gallery.wants_frames());
-        gallery.dialog = false;
-        let mut frames = 0;
-        while gallery.frame(now, 0.016) && frames < 600 {
-            now += std::time::Duration::from_millis(16);
-            frames += 1;
-        }
-        assert!(frames < 600);
-        assert!(!gallery.wants_frames(), "closing the dialog must settle");
+        app.click("accent-1")?;
+        assert_eq!(app.state().accent, ACCENTS[1].0);
+        app.click("theme-dark")?;
+        assert_eq!(app.state().theme_mode, ThemeMode::Dark);
+
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.press_key(0x32, ctrl));
+        assert_eq!(app.state().page, Page::Forms);
+        assert_no_duplicate_keys(&app);
+
+        // Narrow layout switches from sidebar navigation to top tabs.
+        app.resize(520, 640);
+        assert_no_duplicate_keys(&app);
+
+        assert!(app.press_key(0x54, ctrl));
+        assert_eq!(app.state().theme_mode, ThemeMode::System);
+        Ok(())
     }
 
     #[test]
-    fn release_outside_does_not_activate() {
-        let mut gallery = Gallery::new(true, 96);
-        gallery.hits = vec![Hot {
-            id: SWITCH,
-            rect: Rect::new(0.0, 0.0, 40.0, 24.0),
-            disabled: false,
-            kind: HotKind::Click,
-        }];
-        assert!(gallery.switch_on);
-        gallery.pointer_down(4.0, 4.0);
-        gallery.pointer_up(80.0, 80.0);
-        assert!(gallery.switch_on);
+    fn controls_pointer_events_and_overlays() -> ningora::Result<()> {
+        let mut app = app().test();
+        app.click("check-mixed")?;
+        assert_eq!(app.state().tri_state, CheckMark::Off);
+        app.right_click("multi-target")?;
+        app.double_click("multi-target")?;
+        assert_eq!(app.state().context_clicks, 1);
+        assert_eq!(app.state().double_clicks, 1);
+
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.press_key(0x34, ctrl));
+        app.click("open-popover")?;
+        assert!(app.state().popover_open);
+        app.click("pop-refresh")?;
+        assert!(!app.state().popover_open);
+
+        app.click("run-job")?;
+        app.wait_for(Duration::from_secs(2), |s| !s.busy)?;
+        assert_eq!(app.state().jobs_done, 1);
+        Ok(())
+    }
+
+    #[cfg(feature = "dialog")]
+    #[test]
+    fn reactive_modal_and_imperative_dialog() -> ningora::Result<()> {
+        let mut app = app().test();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.press_key(0x4D, ctrl));
+        assert!(app.state().modal_open);
+        app.click("modal-done")?;
+        assert!(!app.state().modal_open);
+
+        assert!(app.press_key(0x34, ctrl));
+        app.click("open-dialog")?;
+        app.click("confirm")?;
+        assert!(app
+            .state()
+            .logs
+            .iter()
+            .any(|line| line.contains("普通确认")));
+        Ok(())
+    }
+
+    #[cfg(feature = "virtual-list")]
+    #[test]
+    fn virtual_list_selects_visible_row() -> ningora::Result<()> {
+        let mut app = app().test();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.press_key(0x33, ctrl));
+        assert_no_duplicate_keys(&app);
+        app.click("vrow-0")?;
+        assert_eq!(app.state().selected_row, Some(0));
+        Ok(())
     }
 
     #[test]
-    fn click_does_not_arm_keyboard_focus() {
-        let mut gallery = Gallery::new(true, 96);
-        gallery.hits = vec![Hot {
-            id: BTN_PRIMARY,
-            rect: Rect::new(0.0, 0.0, 40.0, 24.0),
-            disabled: false,
-            kind: HotKind::Click,
-        }];
-        gallery.pointer_down(4.0, 4.0);
-        assert!(!gallery.keyboard_focus);
-        assert_eq!(gallery.focus, Some(BTN_PRIMARY));
-        assert!(gallery.key(0x09, false));
-        assert!(gallery.keyboard_focus);
-    }
-
-    #[test]
-    fn escape_suppresses_tooltip_and_closes_popover() {
-        let mut gallery = Gallery::new(true, 96);
-        gallery.hover = Some(TIP);
-        gallery.anim.snap(TrackId::new(TIP, CH_REVEAL), 1.0);
-        assert!(gallery.key(0x1b, false));
-        assert!(gallery.tip_suppressed);
-        gallery.popover = true;
-        gallery.dialog = false;
-        assert!(gallery.key(0x1b, false));
-        assert!(!gallery.popover);
-    }
-
-    #[test]
-    fn field_inserts_and_backspaces() {
-        let mut gallery = Gallery::new(true, 96);
-        gallery.focus = Some(FIELD_NAME);
-        assert!(gallery.insert_char('鼠'));
-        assert_eq!(gallery.name, "鼠");
-        assert_eq!(gallery.caret_name, 1);
-        assert!(gallery.key(0x08, false));
-        assert!(gallery.name.is_empty());
-        assert!(!gallery.insert_char('\n'));
-    }
-
-    #[test]
-    fn escape_closes_dialog_before_popover() {
-        let mut gallery = Gallery::new(false, 96);
-        gallery.dialog = true;
-        gallery.popover = true;
-        assert!(gallery.key(0x1b, false));
-        assert!(!gallery.dialog);
-        assert!(gallery.popover);
+    fn opens_child_window_from_system_page() -> ningora::Result<()> {
+        let mut app = app().test();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        assert!(app.press_key(0x35, ctrl));
+        app.click("open-child-window")?;
+        assert_eq!(app.opened_windows(), ["Ningora 子窗口 #1"]);
+        Ok(())
     }
 }

@@ -896,7 +896,7 @@ impl<M> LayoutElement for View<M> {
                         })
                         .width
                 };
-                Some(Size2::new((26.0 + label_w).max(26.0), 28.0))
+                Some(Size2::new((32.0 + label_w).max(26.0), 28.0))
             }
             NodeKind::Badge { label, .. } => {
                 let label_w = meter

@@ -6,7 +6,7 @@
 
 - **高级应用入口** → `src/app/mod.rs` 的 `App::new(...).view(...).update(...).run()`。内部 `src/app/scene.rs` 把输入、IME、主题、动画、滚动和无障碍接到 `Ui`，仍使用共享宿主。常用导入见 `src/prelude.rs`，布局宏与助手见 `src/ui/view.rs`。无窗口测试用 `cargo test --lib app::`，示例见 `examples/{counter,settings}.rs`。
 - **产品窗口** → `src/frame.rs`：`Scene` trait 与 `run_scene`，BatteryTray 面板走这里。
-- **展示页** → `src/bin/ningora-gallery/{main,gallery}.rs`：**bin 自己的模块，不编入 `ningora` 库**。`main.rs` 是 bin crate 根（`mod gallery;`），通过库名 `ningora::...` 使用组件和绘制原语；`Gallery` 实现 `ningora::frame::Scene`，统一由 `frame::run_scene` 启动。库根不导出 `run`/`show_error`。
+- **展示页** → `src/bin/ningora-gallery/{main,gallery}.rs`：**bin 自己的模块，不编入 `ningora` 库**。基于声明式 `App` + `View` + `prelude::*` 重写，覆盖基础控件、输入与表单、布局与虚拟列表、浮层与动效、多窗口与系统能力五个页面（按 feature 自动裁剪），带无窗口 `TestApp` 单元测试。
 - 产品面板与展示页共用唯一宿主 `src/frame.rs` 的 DPI/建窗/消息循环/帧节拍；改窗口生命周期、DPI 或输入泵只需改这一处。展示页的 DPI 预览通过 `Scene::preferred_dpi` 请求；旧 `host.rs` 与 `--bench` 已删除，后续性能探针应使用 `BatteryTray --anim-probe` 或新的无窗口计时。
 
 ## 按改动类型定位
@@ -24,8 +24,8 @@
 | D2D 原语、文字排版、图片/笔刷缓存 | `src/paint.rs` | `Fonts`；`fill`/`stroke`/`ellipse`/`line`/`text`；文字测量/命中 `text_prefix_width`/`text_hit_index`、多行 `draw_area`/`area_*`；`image`/`image_size`、`drop_brushes`；裁剪 `clip_*`、`fade_mask`、`bar_shadow`/`shadow`、`focus_ring`。含性能计量埋点 `meter_*`。 |
 | 多行输入框编辑行为 | `src/text_edit.rs`、`src/clipboard.rs`、`src/paint.rs` | `TextEdit` 光标/选区/滚动与键盘、鼠标拖选、粘贴等状态机；对应绘制见该文件与 `paint::draw_area`/`area_*`；剪贴板 `CF_UNICODETEXT` 封装在 `clipboard.rs`。BatteryTray 设置页的文本/协议输入通过 `ningora::text_edit::TextEdit` 接线。 |
 | 内置设备剪影/字形 | `src/glyph.rs`、`src/tray_icon.rs` | `glyph.rs`：`Coverage`、`draw_shape`、`device_glyph_rgba`、`glyph_alpha`，托盘图标（BatteryTray `icon.rs`）与面板卡片共用同一套轮廓。`tray_icon.rs`：`draw`/`drop_bitmaps`，只是给 `widgets::device_icon` 缓存的 D2D alpha 位图，**不是** Windows 通知区图标实现。 |
-| 展示页内容/状态/自测页 | `src/bin/ningora-gallery/gallery.rs` | `Gallery`：主题/主题色切换、DPI 芯片、组件五态样本、键盘/鼠标演示等；bin 内部模块，不编入库。 |
-| 展示页启动、DPI 选择 | `src/bin/ningora-gallery/main.rs`、`src/bin/ningora-gallery/gallery.rs` | `main` 构造 `Gallery` 并调用 `ningora::frame::run_scene`；`impl Scene for Gallery` 把展示状态接到共享宿主，`Scene::preferred_dpi` 驱动 DPI 芯片预览。 |
+| 展示页内容/状态/自测页 | `src/bin/ningora-gallery/gallery.rs` | 声明式 `App` 组件展示页：顶栏主题/主题色切换、宽窄响应式导航/标签页、5 个分类页与 `TestApp` 无窗口测试；bin 内部模块，不编入库。 |
+| 展示页启动入口 | `src/bin/ningora-gallery/main.rs` | 调用 `gallery::run()`，仅在出错时弹出 Win32 `MessageBoxW`。 |
 | 产品窗口：场景协议、多窗口宿主、DPI/输入、帧节拍 | `src/frame.rs` | `Scene`（含默认实现的 `mouse_down`/`mouse_up`/`double_click`/`wheel_horizontal`/`key_input`/`theme_tokens`/`backdrop` 以及 `file-drop` 下的 `accepts_file_drop`/`files_dropped`）、`run_scene` 与 `open_scene`；支持同线程多窗口共享消息泵、Direct2D/DirectWrite 工厂与 `FramePacer`。可选 `backdrop` feature 启用 Win11 Mica/Acrylic，可选 `file-drop` feature 启用 `WM_DROPFILES` 文件拖放，可选 `file-dialog` feature（`src/file_dialog.rs`）封装 COM 文件/文件夹对话框并接入 `Context::{open_file,save_file,pick_folder}`。 |
 | 几何、颜色插值、弹出层定位 | `src/geom.rs` | `Rect`、`smoothstep`、`mix`、`luma`/`ink_on`、`place_popup`、DIP/像素换算 `physical`/`to_dip`。 |
 | 帧卡顿诊断 | `src/hitch.rs` | 呈现帧停顿检测器（`Presented`、`report`、`failed`、`segment_name` 等），由 BatteryTray 的 `--anim-probe` 探针通过 `ningora::hitch` 使用；不打开窗口、不承载控件逻辑。 |

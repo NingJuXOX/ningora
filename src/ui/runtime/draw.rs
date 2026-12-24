@@ -440,6 +440,7 @@ impl<M> Ui<M> {
             NodeKind::Button {
                 label,
                 role,
+                semantic,
                 action,
                 ..
             } => {
@@ -452,18 +453,44 @@ impl<M> Ui<M> {
                 }
                 let disabled = inactive || action.is_none();
                 let visual = self.visual(id, disabled);
-                let mut scratch = Vec::new();
-                let mut paint = widgets::Paint {
-                    target,
-                    fonts,
-                    palette,
-                    hits: &mut scratch,
-                };
-                widgets::button(&mut paint, rect, label, *role, visual, None);
+                if *semantic == AccessibilityRole::Tab {
+                    let selected = matches!(*role, crate::interact::Role::Primary);
+                    draw_tab_item(target, fonts, palette, rect, label, selected, visual);
+                } else {
+                    let mut scratch = Vec::new();
+                    let mut paint = widgets::Paint {
+                        target,
+                        fonts,
+                        palette,
+                        hits: &mut scratch,
+                    };
+                    widgets::button(&mut paint, rect, label, *role, visual, None);
+                }
             }
             NodeKind::Switch { value, action } | NodeKind::SwitchRow { value, action } => {
                 let disabled = inactive || action.is_none();
                 let visual = self.visual(id, disabled);
+                if matches!(view.kind, NodeKind::SwitchRow { .. }) && !disabled {
+                    let alpha = (visual.hover * 0.6 + visual.press * 0.25).clamp(0.0, 1.0);
+                    if alpha > 0.01 {
+                        paint::fill(
+                            target,
+                            rect,
+                            crate::theme::CONTROL_RADIUS,
+                            palette.control_hover,
+                            alpha,
+                        );
+                    }
+                    if visual.focus > 0.01 {
+                        paint::focus_ring(
+                            target,
+                            rect,
+                            crate::theme::CONTROL_RADIUS,
+                            palette.accent,
+                            visual.focus,
+                        );
+                    }
+                }
                 let knob = if disabled {
                     if *value {
                         1.0
@@ -740,6 +767,82 @@ fn badge_color(palette: Palette, tone: BadgeTone) -> [u8; 3] {
         BadgeTone::Success => palette.charge,
         BadgeTone::Warn => palette.warn,
         BadgeTone::Danger => palette.bad,
+    }
+}
+
+fn draw_tab_item(
+    target: &ID2D1HwndRenderTarget,
+    fonts: &Fonts,
+    palette: Palette,
+    rect: Rect,
+    label: &str,
+    selected: bool,
+    visual: Visual,
+) {
+    let radius = crate::theme::CONTROL_RADIUS;
+    if selected {
+        let base = crate::geom::mix(
+            palette.card,
+            palette.control_hover,
+            if palette.dark { 0.85 } else { 0.65 },
+        );
+        let fill = crate::geom::mix(base, palette.accent, if palette.dark { 0.14 } else { 0.08 });
+        let fill = if visual.disabled {
+            fill
+        } else {
+            crate::geom::mix(
+                fill,
+                palette.control_hover,
+                (visual.hover * 0.35 + visual.press * 0.25).clamp(0.0, 1.0),
+            )
+        };
+        paint::fill(
+            target,
+            rect,
+            radius,
+            fill,
+            if visual.disabled { 0.55 } else { 1.0 },
+        );
+    } else if !visual.disabled {
+        let alpha = (visual.hover * 0.65 + visual.press * 0.25).clamp(0.0, 1.0);
+        if alpha > 0.01 {
+            paint::fill(target, rect, radius, palette.control_hover, alpha);
+        }
+    }
+
+    let ink = if visual.disabled {
+        palette.muted
+    } else if selected || visual.hover > 0.2 {
+        palette.text
+    } else {
+        palette.muted
+    };
+    let text_alpha = if visual.disabled { 0.55 } else { 1.0 };
+
+    if rect.w >= 112.0 {
+        if selected {
+            let pill_h = (rect.h - 14.0).clamp(12.0, 18.0);
+            let pill = Rect::new(rect.x + 2.0, rect.y + (rect.h - pill_h) * 0.5, 3.0, pill_h);
+            paint::fill(target, pill, 1.5, palette.accent, text_alpha);
+        }
+        let text_rect = Rect::new(rect.x + 14.0, rect.y, (rect.w - 22.0).max(0.0), rect.h);
+        paint::text(target, &fonts.body, label, text_rect, ink, text_alpha);
+    } else {
+        if selected {
+            let pill_w = (rect.w - 20.0).clamp(16.0, 32.0);
+            let pill = Rect::new(
+                rect.x + (rect.w - pill_w) * 0.5,
+                rect.bottom() - 3.5,
+                pill_w,
+                3.0,
+            );
+            paint::fill(target, pill, 1.5, palette.accent, text_alpha);
+        }
+        paint::text(target, &fonts.body_center, label, rect, ink, text_alpha);
+    }
+
+    if !visual.disabled {
+        paint::focus_ring(target, rect, radius, palette.accent, visual.focus);
     }
 }
 
