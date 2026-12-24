@@ -121,10 +121,32 @@ struct SharedDraw {
     fonts: Fonts,
 }
 
+type FontSig = (String, u32, u32, u32, u32);
+
+fn font_sig(tokens: &ThemeTokens) -> Option<FontSig> {
+    let default = ThemeTokens::default();
+    if tokens.font_family == default.font_family
+        && tokens.title_size == default.title_size
+        && tokens.body_size == default.body_size
+        && tokens.caption_size == default.caption_size
+        && tokens.mono_size == default.mono_size
+    {
+        return None;
+    }
+    Some((
+        tokens.font_family.clone(),
+        tokens.title_size.to_bits(),
+        tokens.body_size.to_bits(),
+        tokens.caption_size.to_bits(),
+        tokens.mono_size.to_bits(),
+    ))
+}
+
 struct WindowState {
     scene: Option<Box<dyn Scene>>,
     target: Option<ID2D1HwndRenderTarget>,
     custom_fonts: Option<Fonts>,
+    tokens_sig: Option<FontSig>,
     render_dpi: u32,
     last_tick: Instant,
     tracking: bool,
@@ -325,16 +347,9 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
     let class_name = scene.class_name().to_owned();
     #[cfg(feature = "file-drop")]
     let accepts_drop = scene.accepts_file_drop();
-    let custom_fonts = scene.theme_tokens().and_then(|tokens| {
-        let default = ThemeTokens::default();
-        if tokens.font_family == default.font_family
-            && tokens.title_size == default.title_size
-            && tokens.body_size == default.body_size
-            && tokens.caption_size == default.caption_size
-            && tokens.mono_size == default.mono_size
-        {
-            return None;
-        }
+    let tokens_sig = scene.theme_tokens().and_then(font_sig);
+    let custom_fonts = tokens_sig.as_ref().and_then(|_| {
+        let tokens = scene.theme_tokens()?;
         SHARED.with(|slot| {
             let shared = slot.borrow();
             let write = &shared.as_ref()?.write;
@@ -369,6 +384,7 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
                 scene: Some(scene),
                 target: None,
                 custom_fonts,
+                tokens_sig,
                 render_dpi,
                 last_tick: Instant::now(),
                 tracking: false,
@@ -593,7 +609,9 @@ fn flush_scene() {
                 }
             }
         });
-        invalidate(HWND(raw as *mut core::ffi::c_void));
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        let _ = sync_preferred_dpi(hwnd);
+        invalidate(hwnd);
     }
 }
 
@@ -1404,6 +1422,30 @@ fn paint_window(hwnd: HWND) {
         }
         let width = to_dip(px_w as i32, dpi);
         let height = to_dip(px_h as i32, dpi);
+        let next_sig = win
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.theme_tokens())
+            .and_then(font_sig);
+        if next_sig != win.tokens_sig {
+            win.custom_fonts = next_sig.as_ref().and_then(|_| {
+                let tokens = win.scene.as_ref()?.theme_tokens()?;
+                SHARED.with(|slot| {
+                    let shared = slot.borrow();
+                    let write = &shared.as_ref()?.write;
+                    Fonts::open_with(
+                        write,
+                        &tokens.font_family,
+                        tokens.title_size,
+                        tokens.body_size,
+                        tokens.caption_size,
+                        tokens.mono_size,
+                    )
+                    .ok()
+                })
+            });
+            win.tokens_sig = next_sig;
+        }
         // SAFETY: BeginDraw and EndDraw are paired.
         unsafe { target.BeginDraw() };
         SHARED.with(|s| {
@@ -1430,11 +1472,21 @@ fn paint_window(hwnd: HWND) {
             Some(Instant::now())
         };
         let dark = win.scene.as_ref().is_some_and(|scene| scene.dark_caption());
+        #[cfg(feature = "backdrop")]
+        {
+            let backdrop = win
+                .scene
+                .as_ref()
+                .map_or(Backdrop::None, |scene| scene.backdrop());
+            if dark != win.dark_frame || backdrop != win.backdrop {
+                win.dark_frame = dark;
+                win.backdrop = backdrop;
+                apply_frame(hwnd, dark, backdrop);
+            }
+        }
+        #[cfg(not(feature = "backdrop"))]
         if dark != win.dark_frame {
             win.dark_frame = dark;
-            #[cfg(feature = "backdrop")]
-            apply_frame(hwnd, dark, win.backdrop);
-            #[cfg(not(feature = "backdrop"))]
             apply_frame(hwnd, dark);
         }
         if let Some(scene) = win.scene.as_mut() {

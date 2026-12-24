@@ -36,6 +36,40 @@ pub(super) struct Tasks<M> {
     pub rx: mpsc::Receiver<M>,
 }
 
+/// Thread-safe handle for delivering messages to a running application from
+/// child windows or background workers.
+pub struct AppSender<M> {
+    workers: Arc<Mutex<Workers>>,
+    tx: mpsc::Sender<M>,
+    hwnd: isize,
+}
+
+impl<M> Clone for AppSender<M> {
+    fn clone(&self) -> Self {
+        Self {
+            workers: self.workers.clone(),
+            tx: self.tx.clone(),
+            hwnd: self.hwnd,
+        }
+    }
+}
+
+impl<M> AppSender<M> {
+    /// Enqueue `message` and wake the target window if it is still open.
+    /// Returns `false` if the receiver has been dropped.
+    pub fn send(&self, message: M) -> bool {
+        if self.tx.send(message).is_err() {
+            return false;
+        }
+        if let Ok(pool) = self.workers.lock() {
+            if !pool.closed && self.hwnd != 0 {
+                frame::wake(self.hwnd);
+            }
+        }
+        true
+    }
+}
+
 impl<M> Tasks<M> {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
@@ -43,6 +77,14 @@ impl<M> Tasks<M> {
             workers: Arc::default(),
             tx,
             rx,
+        }
+    }
+
+    pub fn sender(&self, hwnd: isize) -> AppSender<M> {
+        AppSender {
+            workers: self.workers.clone(),
+            tx: self.tx.clone(),
+            hwnd,
         }
     }
 }

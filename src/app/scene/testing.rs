@@ -234,6 +234,10 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
         );
         self.apply(|scene| scene.set_dpi(dpi));
     }
+    /// Move the pointer to `(x, y)` in DIP without requiring a control hit target.
+    pub fn hover_at(&mut self, x: f32, y: f32) {
+        self.apply(|scene| scene.pointer_move(x, y));
+    }
     pub fn wheel(&mut self, delta: i32) {
         self.apply(|scene| scene.wheel(delta));
     }

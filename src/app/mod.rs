@@ -8,6 +8,7 @@ mod tasks;
 pub use context::{Context, Dialog};
 pub use motion::ViewContext;
 pub use scene::testing;
+pub use tasks::AppSender;
 
 use crate::interact::Modifiers;
 use crate::ui::{Size2, View};

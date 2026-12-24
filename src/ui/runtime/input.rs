@@ -1,18 +1,7 @@
 use super::*;
 
 impl<M> Ui<M> {
-    pub(super) fn set_hover(&mut self, next: Option<NodeId>) {
-        if self.hovered == next {
-            return;
-        }
-        if let Some(old) = self.hovered.take() {
-            self.set_channel(old, CH_HOVER, 0.0, HOVER);
-        }
-        if let Some(id) = next {
-            self.set_channel(id, CH_HOVER, 1.0, HOVER);
-        }
-        self.hovered = next;
-        let tip = next.and_then(|id| vec_map_get(&self.tooltips, &id).cloned().map(|v| (id, v)));
+    pub(super) fn sync_tooltip(&mut self, tip: Option<(NodeId, (String, Rect))>) {
         if let Some((id, (text, anchor))) = tip {
             #[cfg(feature = "dialog")]
             if self.modal.is_some() {
@@ -32,6 +21,23 @@ impl<M> Ui<M> {
             self.anim.snap(TrackId::new(TOOLTIP_TRACK_ID, CH_ARM), 0.0);
             self.anim
                 .set_goal(TrackId::new(TOOLTIP_TRACK_ID, CH_REVEAL), 0.0, REVEAL);
+        }
+    }
+
+    pub(super) fn set_hover(&mut self, next: Option<NodeId>) {
+        if self.hovered == next {
+            return;
+        }
+        if let Some(old) = self.hovered.take() {
+            self.set_channel(old, CH_HOVER, 0.0, HOVER);
+        }
+        if let Some(id) = next {
+            self.set_channel(id, CH_HOVER, 1.0, HOVER);
+        }
+        self.hovered = next;
+        let tip = next.and_then(|id| vec_map_get(&self.tooltips, &id).cloned().map(|v| (id, v)));
+        if tip.is_some() || next.is_none() {
+            self.sync_tooltip(tip);
         }
     }
 
@@ -85,6 +91,16 @@ impl<M> Ui<M> {
         }
         let hovered = self.hit_at_point(x, y).map(|hit| hit.id);
         self.set_hover(hovered);
+        let tip = hovered
+            .and_then(|id| vec_map_get(&self.tooltips, &id).cloned().map(|v| (id, v)))
+            .or_else(|| {
+                self.tooltips
+                    .iter()
+                    .rev()
+                    .find(|(_, (_, rect))| rect.contains(x, y))
+                    .cloned()
+            });
+        self.sync_tooltip(tip);
         if let Some(pressed) = self.pressed {
             let inside = self.hovered == Some(pressed) || self.dragging == Some(pressed);
             self.set_channel(pressed, CH_PRESS, if inside { 1.0 } else { 0.0 }, PRESS);
@@ -106,6 +122,7 @@ impl<M> Ui<M> {
 
     pub fn pointer_leave(&mut self) {
         self.set_hover(None);
+        self.sync_tooltip(None);
     }
 
     /// Emit the top-most `on_context_menu` handler covering `(x, y)`.

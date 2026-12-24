@@ -298,11 +298,20 @@ impl<M> Ui<M> {
             }
         }
         // Keep tooltip target synchronized with the currently hovered node.
-        let tip_entry = self.hovered.and_then(|id| {
-            vec_map_get(&self.tooltips, &id)
-                .cloned()
-                .map(|val| (id, val))
-        });
+        let tip_entry = self
+            .hovered
+            .and_then(|id| {
+                vec_map_get(&self.tooltips, &id)
+                    .cloned()
+                    .map(|val| (id, val))
+            })
+            .or_else(|| {
+                self.tooltip_target.and_then(|id| {
+                    vec_map_get(&self.tooltips, &id)
+                        .cloned()
+                        .map(|val| (id, val))
+                })
+            });
         if let Some((id, (text, anchor))) = tip_entry {
             if self.tooltip_target != Some(id) {
                 self.tooltip_target = Some(id);
@@ -641,6 +650,7 @@ impl<M> Ui<M> {
         let mut disabled = parent_disabled || view.disabled;
         let control = match &view.kind {
             NodeKind::Button { action, .. }
+            | NodeKind::ColorChoice { action, .. }
             | NodeKind::Custom {
                 action: action @ Some(_),
                 ..
@@ -741,7 +751,14 @@ impl<M> Ui<M> {
                     HitKind::TextArea,
                 ))
             }
-            _ => None,
+            _ => view.click.as_ref().map(|action| {
+                (
+                    ControlKind::Button {
+                        action: Some(action.clone()),
+                    },
+                    HitKind::Button,
+                )
+            }),
         };
         if let Some((kind, hit_kind)) = control {
             let entry = ControlEntry {
@@ -793,9 +810,6 @@ impl<M> Ui<M> {
                         rect: visible,
                         kind: hit_kind,
                     });
-                    if let Some(tip) = &view.tooltip {
-                        vec_map_insert(&mut self.tooltips, id, (tip.clone(), visible));
-                    }
                 }
                 // Tab order includes controls outside the viewport. The full
                 // rectangle lets keyboard navigation bring them into view.
@@ -807,6 +821,9 @@ impl<M> Ui<M> {
                 .hit_clip
                 .map_or(Some(rect), |clip| intersect(rect, clip));
             if let Some(visible) = visible {
+                if let Some(tip) = &view.tooltip {
+                    vec_map_insert(&mut self.tooltips, id, (tip.clone(), visible));
+                }
                 if let Some(msg) = &view.context_menu {
                     self.context_menus.push((id, visible, msg.clone()));
                 }
@@ -822,7 +839,8 @@ impl<M> Ui<M> {
         });
         let omit_a11y = matches!(view.kind, NodeKind::Image { .. })
             && view.accessible_name.is_none()
-            && view.key.is_none();
+            && view.key.is_none()
+            && view.click.is_none();
         if !omit_a11y {
             let mut described = self.describe_node(view, id, parent_id, rect);
             described.enabled &= !disabled;
@@ -987,6 +1005,16 @@ impl<M> Ui<M> {
                 role = AccessibilityRole::Swatch;
                 value = Some(format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]));
             }
+            NodeKind::ColorChoice {
+                selected: on,
+                action,
+                ..
+            } => {
+                role = AccessibilityRole::Button;
+                default_name = key.clone().unwrap_or_default();
+                selected = Some(*on);
+                enabled = !view.disabled && action.is_some();
+            }
             NodeKind::Custom { action, .. } => {
                 if action.is_some() {
                     role = AccessibilityRole::Button;
@@ -995,7 +1023,13 @@ impl<M> Ui<M> {
                     role = AccessibilityRole::Custom;
                 }
             }
-            NodeKind::Divider => role = AccessibilityRole::Divider,
+            NodeKind::Divider { .. } => role = AccessibilityRole::Divider,
+        }
+        if view.click.is_some()
+            && matches!(role, AccessibilityRole::Group | AccessibilityRole::Text)
+        {
+            role = AccessibilityRole::Button;
+            enabled = !view.disabled;
         }
         AccessibilityNode {
             id,

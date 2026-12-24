@@ -550,3 +550,194 @@ fn file_drop_emits_dropped_paths() {
         [PathBuf::from("a.txt"), PathBuf::from("b.txt")]
     );
 }
+
+#[test]
+fn universal_on_click_view_context_and_declarative_polish() -> ningora::Result<()> {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        CardClicked,
+        BadgeClicked,
+        PickAccent([u8; 3]),
+        SetDark,
+        #[cfg(feature = "backdrop")]
+        SetAcrylic,
+    }
+    #[derive(Default)]
+    struct State {
+        clicks: Vec<&'static str>,
+        observed_mode: Option<ThemeMode>,
+        observed_dark: bool,
+        observed_accent: [u8; 3],
+    }
+
+    let img = ImageData::from_rgba(2, 2, vec![255; 16]).ok_or("failed to create image")?;
+    let mut app = App::new("Polish", State::default())
+        .size(480, 360)
+        .view_with(move |_state, ctx| {
+            let mode = ctx.theme_mode();
+            let accent = ctx.accent();
+            let dpi = ctx.dpi();
+            let dark = ctx.is_dark();
+            col![
+                row![
+                    View::text(format!("{mode:?} dark={dark} {dpi}"))
+                        .tint(BadgeTone::Accent)
+                        .text_align(TextAlign::Center)
+                        .key("status-text"),
+                    View::vertical_divider(),
+                    View::color_choice(
+                        ACCENTS[2].0,
+                        accent == ACCENTS[2].0,
+                        Msg::PickAccent(ACCENTS[2].0)
+                    )
+                    .key("swatch-2"),
+                    View::badge("Click me", BadgeTone::Success)
+                        .on_click(Msg::BadgeClicked)
+                        .key("badge-click"),
+                ]
+                .gap(8.0),
+                View::card(View::text("Clickable card").text_align(TextAlign::End))
+                    .on_click(Msg::CardClicked)
+                    .key("card-click"),
+                View::image(img.clone())
+                    .image_fit(ImageFit::Cover)
+                    .width(64.0)
+                    .height(32.0),
+                View::button("Dark", Msg::SetDark).key("set-dark"),
+            ]
+            .padding(16.0)
+            .gap(10.0)
+        })
+        .update_with(|state, msg, ctx| match msg {
+            Msg::CardClicked => state.clicks.push("card"),
+            Msg::BadgeClicked => state.clicks.push("badge"),
+            Msg::PickAccent(rgb) => {
+                state.observed_accent = rgb;
+                ctx.set_accent(rgb);
+            }
+            Msg::SetDark => {
+                state.observed_mode = Some(ThemeMode::Dark);
+                state.observed_dark = true;
+                ctx.set_theme(ThemeMode::Dark);
+            }
+            #[cfg(feature = "backdrop")]
+            Msg::SetAcrylic => ctx.set_backdrop(Backdrop::Acrylic),
+        })
+        .test();
+
+    app.click("card-click")?;
+    app.click("badge-click")?;
+    app.click("swatch-2")?;
+    app.click("set-dark")?;
+    assert_eq!(app.state().clicks, ["card", "badge"]);
+    assert_eq!(app.state().observed_accent, ACCENTS[2].0);
+    assert_eq!(app.state().observed_mode, Some(ThemeMode::Dark));
+    assert!(app.state().observed_dark);
+    let status = &app.node("status-text")?.name;
+    assert!(status.contains("Dark"), "status={status}");
+    assert!(status.contains("dark=true"), "status={status}");
+    assert!(status.contains("96"), "status={status}");
+    #[cfg(feature = "backdrop")]
+    app.send(Msg::SetAcrylic);
+    Ok(())
+}
+
+#[test]
+fn tooltips_scope_sender_tokens_and_virtual_list_from() -> ningora::Result<()> {
+    #[cfg(feature = "virtual-list")]
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    enum Msg {
+        ScopedClick,
+        GrabSender,
+        Ping(usize),
+        ApplyTokens,
+        PreviewDpi(Option<u32>),
+        #[cfg(feature = "virtual-list")]
+        PickItem(String),
+    }
+    #[derive(Default)]
+    struct State {
+        sender: Option<AppSender<Msg>>,
+        pings: Vec<usize>,
+        scoped_clicks: usize,
+        #[cfg(feature = "virtual-list")]
+        picked: String,
+    }
+
+    #[cfg(feature = "virtual-list")]
+    let items: Rc<[&'static str]> = Rc::from(["Alpha", "Beta", "Gamma"]);
+    let mut app = App::new("Ergonomics", State::default())
+        .size(480, 420)
+        .view(move |_state| {
+            let scoped = View::scope(
+                "hdr",
+                row![View::button("Go", Msg::ScopedClick).key("btn")].gap(6.0),
+            );
+            let col = col![
+                View::badge("Hover tip", BadgeTone::Neutral)
+                    .tooltip("Badge tooltip")
+                    .key("tip-badge"),
+                scoped,
+                View::button("Grab", Msg::GrabSender).key("grab"),
+                View::button("Tokens", Msg::ApplyTokens).key("tokens"),
+                View::button("DPI150", Msg::PreviewDpi(Some(144))).key("dpi"),
+            ]
+            .padding(16.0)
+            .gap(10.0);
+            #[cfg(feature = "virtual-list")]
+            let col = col.child(
+                View::virtual_list_from(items.clone(), 34.0, |i, label| {
+                    View::button(*label, Msg::PickItem((*label).to_owned()))
+                        .key(format!("item-{i}"))
+                        .height(34.0)
+                })
+                .height(120.0)
+                .key("vlist-from"),
+            );
+            col
+        })
+        .update_with(|state, msg, ctx| match msg {
+            Msg::ScopedClick => state.scoped_clicks += 1,
+            Msg::GrabSender => state.sender = Some(ctx.sender()),
+            Msg::Ping(n) => state.pings.push(n),
+            Msg::ApplyTokens => ctx.set_tokens(ThemeTokens::new().body_size(16.0)),
+            Msg::PreviewDpi(dpi) => ctx.set_preview_dpi(dpi),
+            #[cfg(feature = "virtual-list")]
+            Msg::PickItem(label) => state.picked = label,
+        })
+        .test();
+
+    // Non-control tooltip arms and reveals after TIP_ARM delay.
+    let (x, y) = app.node("tip-badge")?.bounds.center();
+    app.hover_at(x, y);
+    app.advance(Duration::from_millis(600))?;
+    assert_eq!(app.tooltip(), Some("Badge tooltip"));
+
+    // View::scope prefixes child keys.
+    app.click("hdr.btn")?;
+    assert_eq!(app.state().scoped_clicks, 1);
+
+    // AppSender delivers cross-window / background messages.
+    app.click("grab")?;
+    let sender = app
+        .state()
+        .sender
+        .clone()
+        .ok_or("sender was not captured")?;
+    assert!(sender.send(Msg::Ping(42)));
+    app.wait_for(Duration::from_secs(1), |s| s.pings == [42])?;
+
+    // Dynamic tokens and preview DPI commands succeed cleanly.
+    app.click("tokens")?;
+    app.click("dpi")?;
+
+    #[cfg(feature = "virtual-list")]
+    {
+        app.click("item-1")?;
+        assert_eq!(app.state().picked, "Beta");
+    }
+    Ok(())
+}

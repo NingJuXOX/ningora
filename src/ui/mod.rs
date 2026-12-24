@@ -14,7 +14,7 @@ pub mod view;
 pub use crate::interact::CheckMark;
 pub use a11y::{AccessibilityAction, AccessibilityNode, AccessibilityRequest, AccessibilityRole};
 pub use runtime::{NodeId, Ui, UiEvent};
-pub use view::{BadgeTone, ImageData, ImageFit, TextFilter, View};
+pub use view::{BadgeTone, ImageData, ImageFit, TextAlign, TextFilter, View};
 
 pub use layout::{
     compute_layout, Align, Dimension, Direction, Edges, FontRole, GridColumns, Justify, LayoutBox,

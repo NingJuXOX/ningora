@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_CLUSTER_METRICS,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
     DWRITE_WORD_WRAPPING_CHARACTER,
 };
@@ -178,6 +178,20 @@ pub fn image(
     dest: Rect,
     opacity: f32,
 ) -> bool {
+    image_cropped(target, key, rgba, width, height, dest, None, opacity)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn image_cropped(
+    target: &ID2D1HwndRenderTarget,
+    key: u64,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    dest: Rect,
+    src: Option<Rect>,
+    opacity: f32,
+) -> bool {
     if dest.w < 1.0 || dest.h < 1.0 || opacity <= 0.01 {
         return false;
     }
@@ -192,17 +206,29 @@ pub fn image(
             bitmap
         }
     };
-    draw_bitmap(target, &bitmap, dest, opacity);
+    draw_bitmap_cropped(target, &bitmap, dest, src, opacity);
     true
 }
 
+#[cfg(feature = "device-widgets")]
 pub(crate) fn draw_bitmap(
     target: &ID2D1HwndRenderTarget,
     bitmap: &ID2D1Bitmap,
     dest: Rect,
     opacity: f32,
 ) {
+    draw_bitmap_cropped(target, bitmap, dest, None, opacity);
+}
+
+fn draw_bitmap_cropped(
+    target: &ID2D1HwndRenderTarget,
+    bitmap: &ID2D1Bitmap,
+    dest: Rect,
+    src: Option<Rect>,
+    opacity: f32,
+) {
     let dest = rect_f(dest);
+    let src_rect = src.map(rect_f);
     // SAFETY: the bitmap was created on this render target and outlives the call.
     unsafe {
         target.DrawBitmap(
@@ -210,7 +236,7 @@ pub(crate) fn draw_bitmap(
             Some(&dest),
             opacity,
             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
+            src_rect.as_ref().map(|r| r as *const D2D_RECT_F),
         );
     }
 }
@@ -665,6 +691,53 @@ pub fn text(
                 );
             }
         });
+    }
+    if let Some(start) = stamp {
+        TEXT_NS.with(|slot| meter_add(slot, start));
+    }
+}
+
+pub(crate) fn text_aligned(
+    target: &ID2D1HwndRenderTarget,
+    format: &IDWriteTextFormat,
+    value: &str,
+    rect: Rect,
+    rgb: [u8; 3],
+    alpha: f32,
+    align: DWRITE_TEXT_ALIGNMENT,
+) {
+    if value.is_empty() || alpha <= 0.01 || rect.w < 1.0 || rect.h < 1.0 {
+        return;
+    }
+    let Some(paint) = brush(target, rgb, alpha) else {
+        return;
+    };
+    let factory = WRITE.with(|slot| slot.borrow().clone());
+    let Some(factory) = factory else {
+        text(target, format, value, rect, rgb, alpha);
+        return;
+    };
+    let stamp = meter_stamp();
+    let utf16: Vec<u16> = value.encode_utf16().collect();
+    // SAFETY: utf16 and format live through layout creation; paint belongs to this target.
+    let layout = unsafe { factory.CreateTextLayout(&utf16, format, rect.w, rect.h) };
+    if let Ok(layout) = layout {
+        // SAFETY: layout was created above and is valid for this thread.
+        let _aligned = unsafe { layout.SetTextAlignment(align) };
+        // SAFETY: layout and paint are valid for this draw call.
+        unsafe {
+            target.DrawTextLayout(
+                D2D_POINT_2F {
+                    x: rect.x,
+                    y: rect.y,
+                },
+                &layout,
+                &paint,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+    } else {
+        text(target, format, value, rect, rgb, alpha);
     }
     if let Some(start) = stamp {
         TEXT_NS.with(|slot| meter_add(slot, start));

@@ -390,7 +390,31 @@ impl<M> Ui<M> {
                 }
                 return;
             }
-            NodeKind::Card => widgets::card_background(target, rect, &palette),
+            NodeKind::Card => {
+                widgets::card_background(target, rect, &palette);
+                if view.click.is_some() && !inactive {
+                    let visual = self.visual(id, false);
+                    let alpha = (visual.hover * 0.45 + visual.press * 0.2).clamp(0.0, 1.0);
+                    if alpha > 0.01 {
+                        paint::fill(
+                            target,
+                            rect,
+                            crate::theme::CARD_RADIUS,
+                            palette.control_hover,
+                            alpha,
+                        );
+                    }
+                    if visual.focus > 0.01 {
+                        paint::focus_ring(
+                            target,
+                            rect,
+                            crate::theme::CARD_RADIUS,
+                            palette.accent,
+                            visual.focus,
+                        );
+                    }
+                }
+            }
             NodeKind::Badge { label, tone } => {
                 let mut scratch = Vec::new();
                 let mut paint = widgets::Paint {
@@ -402,17 +426,19 @@ impl<M> Ui<M> {
                 widgets::badge(&mut paint, rect, label, badge_color(palette, *tone));
             }
             NodeKind::Image { data, fit } => {
-                let dest = match fit {
-                    ImageFit::Contain => rect.fit(data.width(), data.height()),
-                    ImageFit::Fill => rect,
+                let (dest, src) = match fit {
+                    ImageFit::Contain => (rect.fit(data.width(), data.height()), None),
+                    ImageFit::Fill => (rect, None),
+                    ImageFit::Cover => (rect, cover_source_rect(data.width(), data.height(), rect)),
                 };
-                let _drawn = paint::image(
+                let _drawn = paint::image_cropped(
                     target,
                     data.key(),
                     data.rgba(),
                     data.width(),
                     data.height(),
                     dest,
+                    src,
                     1.0,
                 );
             }
@@ -424,18 +450,53 @@ impl<M> Ui<M> {
                     widgets::progress_indicator(target, rect, &palette, *value, self.spinner_phase);
                 }
             }
-            NodeKind::Text { text, role } => {
-                let format = match role {
-                    FontRole::Title => &fonts.title,
-                    FontRole::Body => &fonts.body,
-                    FontRole::Caption => &fonts.caption,
-                    FontRole::Mono => &fonts.area,
+            NodeKind::Text {
+                text,
+                role,
+                tint,
+                align,
+            } => {
+                let format = match (role, align) {
+                    (FontRole::Body, crate::ui::TextAlign::Center) => &fonts.body_center,
+                    (FontRole::Caption, crate::ui::TextAlign::Center) => &fonts.caption_center,
+                    (FontRole::Title, _) => &fonts.title,
+                    (FontRole::Body, _) => &fonts.body,
+                    (FontRole::Caption, _) => &fonts.caption,
+                    (FontRole::Mono, _) => &fonts.area,
                 };
-                let ink = match role {
-                    FontRole::Title | FontRole::Body => palette.text,
-                    FontRole::Caption | FontRole::Mono => palette.muted,
+                let ink = if let Some(tone) = tint {
+                    palette.tinted_text(badge_color(palette, *tone))
+                } else {
+                    match role {
+                        FontRole::Title | FontRole::Body => palette.text,
+                        FontRole::Caption | FontRole::Mono => palette.muted,
+                    }
                 };
-                paint::text(target, format, text, rect, ink, 1.0);
+                match (role, align) {
+                    (FontRole::Title | FontRole::Mono, crate::ui::TextAlign::Center) => {
+                        paint::text_aligned(
+                            target,
+                            format,
+                            text,
+                            rect,
+                            ink,
+                            1.0,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
+                        );
+                    }
+                    (_, crate::ui::TextAlign::End) => {
+                        paint::text_aligned(
+                            target,
+                            format,
+                            text,
+                            rect,
+                            ink,
+                            1.0,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
+                        );
+                    }
+                    _ => paint::text(target, format, text, rect, ink, 1.0),
+                }
             }
             NodeKind::Button {
                 label,
@@ -716,6 +777,22 @@ impl<M> Ui<M> {
                 paint::fill(target, rect, 6.0, *color, 1.0);
                 paint::stroke(target, rect, 6.0, palette.line, 1.0, 1.0);
             }
+            NodeKind::ColorChoice {
+                color,
+                selected,
+                action,
+            } => {
+                let disabled = inactive || action.is_none();
+                let visual = self.visual(id, disabled);
+                let mut scratch = Vec::new();
+                let mut paint = widgets::Paint {
+                    target,
+                    fonts,
+                    palette,
+                    hits: &mut scratch,
+                };
+                widgets::color_choice(&mut paint, rect, visual, *color, *selected);
+            }
             NodeKind::Custom { render, action } => {
                 let mut rect = rect;
                 if let (Some(drag), Some(key)) = (&self.reorder, &view.key) {
@@ -738,7 +815,7 @@ impl<M> Ui<M> {
                 };
                 render(&mut paint, rect, visual);
             }
-            NodeKind::Divider => paint::fill(target, rect, 0.0, palette.line, 1.0),
+            NodeKind::Divider { .. } => paint::fill(target, rect, 0.0, palette.line, 1.0),
         }
         let previous = std::mem::replace(&mut context.parent_disabled, inactive);
         for (child_index, (child, child_layout)) in
@@ -757,6 +834,23 @@ impl<M> Ui<M> {
             );
         }
         context.parent_disabled = previous;
+    }
+}
+
+fn cover_source_rect(width: u32, height: u32, dest: Rect) -> Option<Rect> {
+    if width == 0 || height == 0 || dest.w <= 0.0 || dest.h <= 0.0 {
+        return None;
+    }
+    let sw = width as f32;
+    let sh = height as f32;
+    let src_ratio = sw / sh;
+    let dst_ratio = dest.w / dest.h;
+    if src_ratio > dst_ratio {
+        let crop_w = sh * dst_ratio;
+        Some(Rect::new((sw - crop_w) * 0.5, 0.0, crop_w, sh))
+    } else {
+        let crop_h = sw / dst_ratio;
+        Some(Rect::new(0.0, (sh - crop_h) * 0.5, sw, crop_h))
     }
 }
 

@@ -2,7 +2,7 @@
 use super::DropHandler;
 use super::{
     context::Command,
-    motion::Tracks,
+    motion::{Tracks, ViewSnapshot},
     overlay::{Choice, Modal, Toast},
     App, Context, KeyHandler, ViewContext,
 };
@@ -33,6 +33,7 @@ pub(super) struct AppScene<S, M, V, U> {
     modal: Option<Modal<M>>,
     toast: Option<Toast>,
     dpi: u32,
+    preview_dpi: Option<u32>,
     inspector: bool,
     on_key: Option<KeyHandler<M>>,
     #[cfg(feature = "file-drop")]
@@ -79,6 +80,7 @@ where
         Self {
             inspector: app.options.debug,
             dpi: 96,
+            preview_dpi: None,
             app,
             ui: Ui::new(),
             theme,
@@ -141,6 +143,19 @@ where
                     self.ui.ime_preedit("", 0);
                     self.modal = Some(Modal::new(dialog));
                 }
+                #[cfg(feature = "backdrop")]
+                Command::Backdrop(backdrop) => {
+                    self.app.options.backdrop = backdrop;
+                    self.window.redraw = true;
+                }
+                Command::Tokens(tokens) => {
+                    self.app.options.tokens = tokens;
+                    self.window.redraw = true;
+                }
+                Command::PreviewDpi(dpi) => {
+                    self.preview_dpi = dpi.map(|d| d.max(96));
+                    self.window.redraw = true;
+                }
                 Command::OpenWindow(scene) => {
                     self.opened_window_titles.push(scene.title().to_owned());
                     self.pending_windows.push(scene);
@@ -202,9 +217,16 @@ where
 
     fn page(&mut self, viewport: Size2) -> View<M> {
         let height = viewport.height;
+        let snapshot = ViewSnapshot {
+            size: viewport,
+            theme_mode: self.theme.mode,
+            accent: self.theme.accent,
+            dark: !self.theme.wants_light(),
+            dpi: self.dpi,
+        };
         let mut view = self
             .tracks
-            .build(viewport, |ctx| (self.app.view)(&self.app.state, ctx));
+            .build(snapshot, |ctx| (self.app.view)(&self.app.state, ctx));
         // Fill short windows so centering and flex spacers work. Taller
         // content keeps its natural height and scrolls as a single page.
         if view.style.height == Dimension::Auto {
@@ -276,6 +298,9 @@ where
     fn min_size(&self) -> (f32, f32) {
         let (w, h) = self.app.options.min_size;
         (w as f32, h as f32)
+    }
+    fn preferred_dpi(&self) -> Option<u32> {
+        self.preview_dpi
     }
     fn attach(&mut self, hwnd: isize) {
         self.ctx.hwnd = hwnd;

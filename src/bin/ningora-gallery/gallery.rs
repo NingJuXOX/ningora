@@ -2,8 +2,6 @@
 //! Also serves as a dogfooding testbed across default, lean, and full features.
 
 use ningora::prelude::*;
-use ningora::theme::ACCENTS;
-use ningora::widgets::color_choice;
 #[cfg(feature = "file-dialog")]
 use std::path::PathBuf;
 use std::thread;
@@ -106,6 +104,9 @@ enum Msg {
     #[cfg(feature = "dialog")]
     DialogCanceled,
     OpenChildWindow,
+    ChildPing(usize, i32),
+    SetPreviewDpi(Option<u32>),
+    ToggleLargeFonts,
     UpdateWindowTitle,
     MinimizeWindow,
     #[cfg(feature = "file-dialog")]
@@ -118,6 +119,8 @@ enum Msg {
     FilePicked(&'static str, Option<PathBuf>),
     #[cfg(feature = "file-drop")]
     FilesDropped(Vec<PathBuf>),
+    #[cfg(feature = "backdrop")]
+    SetBackdrop(Backdrop),
 }
 
 struct State {
@@ -160,10 +163,14 @@ struct State {
     custom_title: String,
     title_count: usize,
     child_windows: usize,
+    preview_dpi: Option<u32>,
+    large_fonts: bool,
     #[cfg(feature = "file-dialog")]
     last_picked: String,
     #[cfg(feature = "file-drop")]
     dropped_files: Vec<String>,
+    #[cfg(feature = "backdrop")]
+    backdrop: Backdrop,
     logs: Vec<String>,
 }
 
@@ -213,10 +220,14 @@ impl Default for State {
             custom_title: "Ningora 组件展示".to_owned(),
             title_count: 0,
             child_windows: 0,
+            preview_dpi: None,
+            large_fonts: false,
             #[cfg(feature = "file-dialog")]
             last_picked: "尚未选择文件或目录".to_owned(),
             #[cfg(feature = "file-drop")]
             dropped_files: Vec::new(),
+            #[cfg(feature = "backdrop")]
+            backdrop: Backdrop::Mica,
             logs: vec!["展示页已启动（声明式 App + View）。".to_owned()],
         }
     }
@@ -277,11 +288,14 @@ fn group_card(title: &str, subtitle: &str, content: View<Msg>) -> View<Msg> {
     View::card(col![header, View::divider(), content].gap(12.0)).padding(18.0)
 }
 
-fn header_bar(state: &State) -> View<Msg> {
+fn header_bar(ctx: &ViewContext<'_>) -> View<Msg> {
+    let mode = ctx.theme_mode();
+    let accent = ctx.accent();
+    let dpi_pct = ((ctx.dpi() as f32 / 96.0) * 100.0).round() as u32;
     let theme_buttons = row![
-        theme_chip("系统", ThemeMode::System, state.theme_mode, "theme-system"),
-        theme_chip("浅色", ThemeMode::Light, state.theme_mode, "theme-light"),
-        theme_chip("深色", ThemeMode::Dark, state.theme_mode, "theme-dark"),
+        theme_chip("系统", ThemeMode::System, mode, "theme-system"),
+        theme_chip("浅色", ThemeMode::Light, mode, "theme-light"),
+        theme_chip("深色", ThemeMode::Dark, mode, "theme-dark"),
     ]
     .gap(6.0);
 
@@ -291,15 +305,11 @@ fn header_bar(state: &State) -> View<Msg> {
             .align_items(Align::Center)
             .children(ACCENTS.iter().enumerate().map(|(i, (color, name))| {
                 let rgb = *color;
-                let selected = state.accent == rgb;
-                View::custom(24.0, 24.0, move |paint, rect, visual| {
-                    color_choice(paint, rect, visual, rgb, selected);
-                })
-                .on_click(Msg::SetAccent(rgb))
-                .accessible_name(format!("主题色 {name}"))
-                .accessible_selected(selected)
-                .tooltip(format!("切换主题色：{name}"))
-                .key(format!("accent-{i}"))
+                let selected = accent == rgb;
+                View::color_choice(rgb, selected, Msg::SetAccent(rgb))
+                    .accessible_name(format!("主题色 {name}"))
+                    .tooltip(format!("切换主题色：{name}"))
+                    .key(format!("accent-{i}"))
             }));
 
     col![
@@ -307,27 +317,37 @@ fn header_bar(state: &State) -> View<Msg> {
             row![
                 View::title("Ningora"),
                 View::badge("v0.4.0", BadgeTone::Accent),
-                View::caption("Fluent 组件展示"),
+                View::badge(
+                    format!("{} DPI · {dpi_pct}%", ctx.dpi()),
+                    BadgeTone::Neutral,
+                )
+                .tooltip("当前窗口 DPI（由 ViewContext::dpi 实时读取）")
+                .key("dpi-badge"),
+                View::caption(if ctx.is_dark() {
+                    "深色模式"
+                } else {
+                    "浅色模式"
+                }),
             ]
             .gap(8.0)
             .align_items(Align::Center),
             View::spacer(),
             row![
                 theme_buttons,
-                View::space(6.0),
+                View::vertical_divider(),
                 swatches,
-                View::space(6.0),
+                View::vertical_divider(),
                 View::button("新建子窗口", Msg::OpenChildWindow)
                     .key("top-new-window")
                     .tooltip("通过 Context::open_window 打开独立子窗口"),
             ]
-            .gap(6.0)
+            .gap(8.0)
             .align_items(Align::Center)
-            .stack_below(420.0),
+            .stack_below(440.0),
         ]
         .gap(12.0)
         .align_items(Align::Center)
-        .stack_below(660.0),
+        .stack_below(680.0),
         View::divider(),
     ]
     .gap(12.0)
@@ -379,6 +399,19 @@ fn page_controls(state: &State) -> View<Msg> {
                 .gap(12.0)
                 .align_items(Align::Center)
                 .stack_below(420.0),
+                View::card(
+                    col![
+                        View::text("可点击卡片（通用 View::on_click）")
+                            .tint(BadgeTone::Accent)
+                            .text_align(TextAlign::Center),
+                        View::caption("点击整张卡片可直接触发消息并自动带悬停高亮。")
+                            .text_align(TextAlign::Center),
+                    ]
+                    .gap(4.0),
+                )
+                .padding(12.0)
+                .on_click(Msg::BumpAction)
+                .key("clickable-card"),
             ]
             .gap(12.0),
         ),
@@ -757,11 +790,16 @@ fn page_overlays(state: &State, ctx: &mut ViewContext<'_>) -> View<Msg> {
             row![
                 View::card(image_view).padding(8.0),
                 col![
-                    View::caption("注：当前 ImageFit 仅提供 Contain / Fill，暂无 Cover。"),
+                    View::caption("支持 Contain / Cover / Fill 三种缩放适配模式。"),
                     View::radio_group(
-                        usize::from(state.image_fit == ImageFit::Fill),
+                        match state.image_fit {
+                            ImageFit::Contain => 0,
+                            ImageFit::Cover => 1,
+                            ImageFit::Fill => 2,
+                        },
                         [
                             ("Contain 保持比例", Msg::SetImageFit(ImageFit::Contain)),
+                            ("Cover 裁剪填满", Msg::SetImageFit(ImageFit::Cover)),
                             ("Fill 拉伸填满", Msg::SetImageFit(ImageFit::Fill)),
                         ],
                     ),
@@ -865,10 +903,36 @@ fn page_system(state: &State) -> View<Msg> {
         View::caption("当前构建未启用 `file-drop` feature。"),
     );
 
+    #[cfg(feature = "backdrop")]
+    let backdrop_section = group_card(
+        "窗口背景材质（backdrop）",
+        "运行时通过 Context::set_backdrop 动态切换 DWM 材质",
+        View::radio_group(
+            match state.backdrop {
+                Backdrop::None => 0,
+                Backdrop::Mica => 1,
+                Backdrop::MicaAlt => 2,
+                Backdrop::Acrylic => 3,
+            },
+            [
+                ("None 纯色", Msg::SetBackdrop(Backdrop::None)),
+                ("Mica 云母", Msg::SetBackdrop(Backdrop::Mica)),
+                ("MicaAlt 标签云母", Msg::SetBackdrop(Backdrop::MicaAlt)),
+                ("Acrylic 亚克力", Msg::SetBackdrop(Backdrop::Acrylic)),
+            ],
+        ),
+    );
+    #[cfg(not(feature = "backdrop"))]
+    let backdrop_section = group_card(
+        "窗口背景材质（backdrop）",
+        "",
+        View::caption("当前构建未启用 `backdrop` feature。"),
+    );
+
     col![
         group_card(
             "多窗口与宿主命令",
-            "同线程多窗口共享消息泵与渲染工厂",
+            "同线程多窗口共享消息泵、AppSender 回传与动态 DPI/字号",
             col![
                 row![
                     View::primary_button("打开独立子窗口", Msg::OpenChildWindow)
@@ -877,14 +941,34 @@ fn page_system(state: &State) -> View<Msg> {
                     View::button("最小化窗口", Msg::MinimizeWindow).key("minimize-win"),
                 ]
                 .gap(8.0),
+                row![
+                    View::caption("DPI 预览："),
+                    View::button("跟随", Msg::SetPreviewDpi(None)).key("dpi-follow"),
+                    View::button("100%", Msg::SetPreviewDpi(Some(96))).key("dpi-96"),
+                    View::button("125%", Msg::SetPreviewDpi(Some(120))).key("dpi-120"),
+                    View::button("150%", Msg::SetPreviewDpi(Some(144))).key("dpi-144"),
+                    View::vertical_divider(),
+                    View::button(
+                        if state.large_fonts {
+                            "恢复标准字号"
+                        } else {
+                            "切换大字号"
+                        },
+                        Msg::ToggleLargeFonts,
+                    )
+                    .key("toggle-fonts"),
+                ]
+                .gap(8.0)
+                .align_items(Align::Center),
                 View::caption(format!(
-                    "已打开子窗口次数：{} · 当前标题：{}",
-                    state.child_windows, state.custom_title
+                    "已打开子窗口次数：{} · 预览 DPI：{:?} · 当前标题：{}",
+                    state.child_windows, state.preview_dpi, state.custom_title
                 ))
                 .key("system-stats"),
             ]
             .gap(10.0),
         ),
+        backdrop_section,
         file_dialog_section,
         file_drop_section,
         group_card(
@@ -937,7 +1021,7 @@ fn view(state: &State, ctx: &mut ViewContext<'_>) -> View<Msg> {
         col![View::tabs(state.page.index(), nav_items), content].gap(12.0)
     };
 
-    let shell = col![header_bar(state), body].padding(20.0).gap(16.0);
+    let shell = col![header_bar(ctx), body].padding(20.0).gap(16.0);
 
     #[cfg(feature = "dialog")]
     let shell = shell.with_modal(
@@ -959,12 +1043,13 @@ fn view(state: &State, ctx: &mut ViewContext<'_>) -> View<Msg> {
     shell
 }
 
-fn child_window_scene(index: usize) -> Box<dyn ningora::frame::Scene> {
+fn child_window_scene(index: usize, parent: AppSender<Msg>) -> Box<dyn ningora::frame::Scene> {
     #[derive(Clone)]
     enum ChildMsg {
         Add,
         Reset,
         Edit(String),
+        PingParent,
         Close,
     }
     struct ChildState {
@@ -976,10 +1061,10 @@ fn child_window_scene(index: usize) -> Box<dyn ningora::frame::Scene> {
         format!("Ningora 子窗口 #{index}"),
         ChildState {
             count: 0,
-            note: "独立状态、独立消息循环回调".to_owned(),
+            note: "独立状态，支持通过 AppSender 回传消息".to_owned(),
         },
     )
-    .size(380, 260)
+    .size(400, 270)
     .min_size(280, 200)
     .view(move |s| {
         col![
@@ -994,15 +1079,22 @@ fn child_window_scene(index: usize) -> Box<dyn ningora::frame::Scene> {
             .gap(8.0)
             .align_items(Align::Center),
             View::spacer(),
-            row![View::spacer(), View::button("关闭此窗口", ChildMsg::Close),],
+            row![
+                View::button("发消息回主窗口", ChildMsg::PingParent),
+                View::spacer(),
+                View::button("关闭此窗口", ChildMsg::Close),
+            ],
         ]
         .padding(20.0)
         .gap(12.0)
     })
-    .update_with(|s, msg, ctx| match msg {
+    .update_with(move |s, msg, ctx| match msg {
         ChildMsg::Add => s.count += 1,
         ChildMsg::Reset => s.count = 0,
         ChildMsg::Edit(text) => s.note = text,
+        ChildMsg::PingParent => {
+            let _sent = parent.send(Msg::ChildPing(index, s.count));
+        }
         ChildMsg::Close => ctx.close(),
     })
     .into_scene()
@@ -1162,8 +1254,36 @@ fn update(state: &mut State, msg: Msg, ctx: &mut Context<Msg>) {
         Msg::OpenChildWindow => {
             state.child_windows += 1;
             let idx = state.child_windows;
-            ctx.open_window(child_window_scene(idx));
+            ctx.open_window(child_window_scene(idx, ctx.sender()));
             state.log(format!("请求打开子窗口 #{idx}"));
+        }
+        Msg::ChildPing(idx, count) => {
+            let text = format!("收到子窗口 #{idx} 消息：计数 {count}");
+            ctx.toast(text.clone());
+            state.log(text);
+        }
+        Msg::SetPreviewDpi(dpi) => {
+            state.preview_dpi = dpi;
+            ctx.set_preview_dpi(dpi);
+            state.log(format!("切换 DPI 预览：{dpi:?}"));
+        }
+        Msg::ToggleLargeFonts => {
+            state.large_fonts = !state.large_fonts;
+            let tokens = if state.large_fonts {
+                ThemeTokens::new()
+                    .title_size(26.0)
+                    .body_size(16.0)
+                    .caption_size(13.5)
+                    .mono_size(18.0)
+            } else {
+                ThemeTokens::default()
+            };
+            ctx.set_tokens(tokens);
+            state.log(if state.large_fonts {
+                "切换为大字号 ThemeTokens"
+            } else {
+                "恢复默认字号 ThemeTokens"
+            });
         }
         Msg::UpdateWindowTitle => {
             state.title_count += 1;
@@ -1209,6 +1329,12 @@ fn update(state: &mut State, msg: Msg, ctx: &mut Context<Msg>) {
             state.page = Page::System;
             ctx.toast(format!("收到拖放文件 {count} 个"));
             state.log(format!("拖放接收 {count} 个文件"));
+        }
+        #[cfg(feature = "backdrop")]
+        Msg::SetBackdrop(backdrop) => {
+            state.backdrop = backdrop;
+            ctx.set_backdrop(backdrop);
+            state.log(format!("切换背景材质：{backdrop:?}"));
         }
     }
 }
@@ -1299,6 +1425,8 @@ mod tests {
         let mut app = app().test();
         app.click("check-mixed")?;
         assert_eq!(app.state().tri_state, CheckMark::Off);
+        app.click("clickable-card")?;
+        assert_eq!(app.state().clicks, 1);
         app.right_click("multi-target")?;
         app.double_click("multi-target")?;
         assert_eq!(app.state().context_clicks, 1);

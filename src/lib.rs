@@ -32,7 +32,7 @@ pub mod ui;
 pub mod widgets;
 
 pub use anim::{AnimationManager, Motion};
-pub use app::{testing, App, BoxedApp, Context, Dialog, ViewContext};
+pub use app::{testing, App, AppSender, BoxedApp, Context, Dialog, ViewContext};
 #[cfg(feature = "backdrop")]
 pub use frame::Backdrop;
 pub use interact::{Modifiers, MouseButton};

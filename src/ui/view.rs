@@ -44,11 +44,22 @@ pub enum BadgeTone {
     Danger,
 }
 
+/// Horizontal alignment for declarative text nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
 /// How [`View::image`] scales its pixels inside the allocated rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFit {
     /// Preserve aspect ratio and letterbox inside the box.
     Contain,
+    /// Preserve aspect ratio and crop evenly to fill the entire box.
+    Cover,
     /// Stretch to fill the entire box.
     Fill,
 }
@@ -115,6 +126,8 @@ pub(crate) enum NodeKind<M> {
     Text {
         text: String,
         role: FontRole,
+        tint: Option<BadgeTone>,
+        align: TextAlign,
     },
     Button {
         label: String,
@@ -185,13 +198,20 @@ pub(crate) enum NodeKind<M> {
     Swatch {
         color: [u8; 3],
     },
+    ColorChoice {
+        color: [u8; 3],
+        selected: bool,
+        action: Option<Rc<M>>,
+    },
     /// An application-painted leaf. Ui owns its box, hit testing and visual
     /// animation; the callback draws the product-specific content inside it.
     Custom {
         render: CustomRender,
         action: Option<Rc<M>>,
     },
-    Divider,
+    Divider {
+        vertical: bool,
+    },
 }
 
 /// Input restriction for a single-line field. It shapes the value before the
@@ -233,6 +253,7 @@ pub struct View<M> {
     pub(crate) tooltip: Option<String>,
     pub(crate) context_menu: Option<Rc<M>>,
     pub(crate) double_click: Option<Rc<M>>,
+    pub(crate) click: Option<Rc<M>>,
     pub(crate) children: Vec<View<M>>,
 }
 
@@ -252,6 +273,7 @@ impl<M> View<M> {
             tooltip: None,
             context_menu: None,
             double_click: None,
+            click: None,
             children: Vec::new(),
         }
     }
@@ -309,6 +331,58 @@ impl<M> View<M> {
         )
     }
 
+    /// Virtualized vertical list built from a shared slice without manual indexing.
+    #[cfg(feature = "virtual-list")]
+    pub fn virtual_list_from<T: 'static>(
+        items: impl Into<Rc<[T]>>,
+        item_height: f32,
+        render_row: impl Fn(usize, &T) -> View<M> + 'static,
+    ) -> Self {
+        let items: Rc<[T]> = items.into();
+        let count = items.len();
+        Self::virtual_list(count, item_height, move |i| {
+            items
+                .get(i)
+                .map_or_else(Self::column, |item| render_row(i, item))
+        })
+    }
+
+    /// Prefix every explicit `.key(...)` inside `view` with `"{prefix}."` to
+    /// avoid key collisions across reusable subtrees.
+    pub fn scope(prefix: &str, view: Self) -> Self {
+        view.scoped(prefix)
+    }
+
+    /// Prefix every explicit `.key(...)` inside this subtree with `"{prefix}."`.
+    pub fn scoped(mut self, prefix: &str) -> Self {
+        if prefix.is_empty() {
+            return self;
+        }
+        self.prefix_keys(prefix);
+        self
+    }
+
+    fn prefix_keys(&mut self, prefix: &str) {
+        if let Some(key) = &mut self.key {
+            *key = format!("{prefix}.{key}");
+        }
+        match &mut self.kind {
+            NodeKind::Popover {
+                content: Some(content),
+                ..
+            } => content.prefix_keys(prefix),
+            #[cfg(feature = "dialog")]
+            NodeKind::Modal {
+                content: Some(content),
+                ..
+            } => content.prefix_keys(prefix),
+            _ => {}
+        }
+        for child in &mut self.children {
+            child.prefix_keys(prefix);
+        }
+    }
+
     /// Composite the subtree as one layer. Zero hides the subtree from
     /// input and accessibility while retaining its layout space.
     pub fn opacity(mut self, value: f32) -> Self {
@@ -364,6 +438,8 @@ impl<M> View<M> {
             NodeKind::Text {
                 text: value.into(),
                 role: FontRole::Body,
+                tint: None,
+                align: TextAlign::Start,
             },
             Style::default(),
         )
@@ -581,12 +657,47 @@ impl<M> View<M> {
     }
 
     pub fn divider() -> Self {
-        Self::new(NodeKind::Divider, Style::default())
+        Self::new(NodeKind::Divider { vertical: false }, Style::default())
+    }
+
+    /// A thin vertical separator line for toolbars and horizontal rows.
+    pub fn vertical_divider() -> Self {
+        Self::new(NodeKind::Divider { vertical: true }, Style::default())
     }
 
     /// A small rounded colour sample, useful beside a colour text field.
     pub fn swatch(color: [u8; 3]) -> Self {
         Self::new(NodeKind::Swatch { color }, Style::default())
+    }
+
+    /// A selectable accent swatch circle matching the Fluent colour picker.
+    pub fn color_choice(color: [u8; 3], selected: bool, action: impl Into<Option<M>>) -> Self {
+        let action: Option<M> = action.into();
+        Self::new(
+            NodeKind::ColorChoice {
+                color,
+                selected,
+                action: action.map(Rc::new),
+            },
+            Style::default(),
+        )
+        .accessible_selected(selected)
+    }
+
+    /// Apply a semantic colour tint to a text node (contrast-adjusted automatically).
+    pub fn tint(mut self, tone: BadgeTone) -> Self {
+        if let NodeKind::Text { tint, .. } = &mut self.kind {
+            *tint = Some(tone);
+        }
+        self
+    }
+
+    /// Set horizontal text alignment on a text node.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        if let NodeKind::Text { align: current, .. } = &mut self.kind {
+            *current = align;
+        }
+        self
     }
 
     /// A fixed-size leaf drawn by the application through the shared Paint
@@ -680,11 +791,30 @@ impl<M> View<M> {
         self
     }
 
+    /// Emit `message` on left-click release inside this view's visible bounds.
+    /// Works on `Custom` nodes as well as any declarative container or leaf view.
     pub fn on_click(mut self, message: M) -> Self {
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                return std::mem::replace(anchor, Self::column())
+                    .on_click(message)
+                    .into_popover_anchor(self);
+            }
+        }
+        let msg = Rc::new(message);
         if let NodeKind::Custom { action, .. } = &mut self.kind {
-            *action = Some(Rc::new(message));
+            *action = Some(msg);
+        } else {
+            self.click = Some(msg);
         }
         self
+    }
+
+    fn into_popover_anchor(self, mut popover: Self) -> Self {
+        if let Some(slot) = popover.children.first_mut() {
+            *slot = self;
+        }
+        popover
     }
 
     /// Replace the complete style when sharing a design token.
@@ -868,7 +998,7 @@ impl<M> LayoutElement for View<M> {
         Self: Sized,
     {
         match &self.kind {
-            NodeKind::Text { text, role } => Some(meter.measure(&TextRequest {
+            NodeKind::Text { text, role, .. } => Some(meter.measure(&TextRequest {
                 text,
                 font: *role,
                 max_width,
@@ -918,8 +1048,10 @@ impl<M> LayoutElement for View<M> {
             #[cfg(feature = "text-area")]
             NodeKind::TextArea { .. } => Some(Size2::new(320.0, 140.0)),
             NodeKind::Swatch { .. } => Some(Size2::new(28.0, 28.0)),
+            NodeKind::ColorChoice { .. } => Some(Size2::new(24.0, 24.0)),
             NodeKind::Custom { .. } if self.children.is_empty() => Some(Size2::new(0.0, 0.0)),
-            NodeKind::Divider => Some(Size2::new(0.0, 1.0)),
+            NodeKind::Divider { vertical: false } => Some(Size2::new(0.0, 1.0)),
+            NodeKind::Divider { vertical: true } => Some(Size2::new(1.0, 18.0)),
             NodeKind::Popover { .. } => None,
             #[cfg(feature = "dialog")]
             NodeKind::Modal { .. } => None,

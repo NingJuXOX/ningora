@@ -68,6 +68,10 @@ pub(super) enum Command<M> {
     Toast(String, Duration),
     #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     Dialog(Dialog<M>),
+    #[cfg(feature = "backdrop")]
+    Backdrop(crate::frame::Backdrop),
+    Tokens(crate::ThemeTokens),
+    PreviewDpi(Option<u32>),
     OpenWindow(Box<dyn crate::frame::Scene>),
 }
 
@@ -124,6 +128,23 @@ impl<M> Context<M> {
     #[cfg(feature = "dialog")]
     pub fn dialog(&mut self, dialog: Dialog<M>) {
         self.commands.push(Command::Dialog(dialog));
+    }
+    /// Update the window's Windows 11 DWM backdrop material at runtime (`backdrop` feature).
+    #[cfg(feature = "backdrop")]
+    pub fn set_backdrop(&mut self, backdrop: crate::frame::Backdrop) {
+        self.commands.push(Command::Backdrop(backdrop));
+    }
+    /// Update typography and optional dark/light palette overrides at runtime.
+    pub fn set_tokens(&mut self, tokens: crate::ThemeTokens) {
+        self.commands.push(Command::Tokens(tokens));
+    }
+    /// Override the window's effective DPI for live preview (`None` follows monitor DPI).
+    pub fn set_preview_dpi(&mut self, dpi: Option<u32>) {
+        self.commands.push(Command::PreviewDpi(dpi));
+    }
+    /// Return a cloneable sender handle for child windows or background threads.
+    pub fn sender(&self) -> super::tasks::AppSender<M> {
+        self.tasks.sender(self.hwnd)
     }
     /// Open an additional window sharing this UI thread's message pump.
     pub fn open_window(&mut self, scene: Box<dyn crate::frame::Scene>) {

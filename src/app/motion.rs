@@ -1,5 +1,14 @@
-use crate::{anim::TrackId, ui::Size2, AnimationManager, Motion};
+use crate::{anim::TrackId, ui::Size2, AnimationManager, Motion, ThemeMode};
 use std::time::Instant;
+
+#[derive(Clone, Copy)]
+pub(super) struct ViewSnapshot {
+    pub size: Size2,
+    pub theme_mode: ThemeMode,
+    pub accent: [u8; 3],
+    pub dark: bool,
+    pub dpi: u32,
+}
 
 #[derive(Default)]
 pub(super) struct Tracks {
@@ -9,11 +18,18 @@ pub(super) struct Tracks {
 }
 
 impl Tracks {
-    pub fn build<T>(&mut self, size: Size2, view: impl FnOnce(&mut ViewContext<'_>) -> T) -> T {
+    pub fn build<T>(
+        &mut self,
+        snapshot: ViewSnapshot,
+        view: impl FnOnce(&mut ViewContext<'_>) -> T,
+    ) -> T {
         for (_, _, seen) in &mut self.entries {
             *seen = false;
         }
-        let result = view(&mut ViewContext { size, tracks: self });
+        let result = view(&mut ViewContext {
+            snapshot,
+            tracks: self,
+        });
         if self.entries.iter().any(|(_, _, seen)| !*seen) {
             self.entries.retain(|(_, _, seen)| *seen);
             self.manager
@@ -32,15 +48,35 @@ impl Tracks {
     }
 }
 
-/// Viewport and animation values for [`super::App::view_with`].
+/// Viewport, host theme/DPI state, and animation values for [`super::App::view_with`].
 pub struct ViewContext<'a> {
-    size: Size2,
+    snapshot: ViewSnapshot,
     tracks: &'a mut Tracks,
 }
 
 impl ViewContext<'_> {
     pub fn size(&self) -> Size2 {
-        self.size
+        self.snapshot.size
+    }
+
+    /// Current configured theme mode (`System`, `Light`, or `Dark`).
+    pub fn theme_mode(&self) -> ThemeMode {
+        self.snapshot.theme_mode
+    }
+
+    /// Current configured RGB accent colour.
+    pub fn accent(&self) -> [u8; 3] {
+        self.snapshot.accent
+    }
+
+    /// Whether the resolved appearance is currently dark.
+    pub fn is_dark(&self) -> bool {
+        self.snapshot.dark
+    }
+
+    /// Current effective window DPI (96 = 100%).
+    pub fn dpi(&self) -> u32 {
+        self.snapshot.dpi
     }
 
     /// Snap to the first value, then animate changes from the current pose.
