@@ -14,6 +14,8 @@ pub mod anim;
 pub mod app;
 pub mod clipboard;
 pub mod debug;
+#[cfg(feature = "file-dialog")]
+pub mod file_dialog;
 pub mod frame;
 pub mod geom;
 #[cfg(feature = "device-widgets")]
@@ -31,8 +33,11 @@ pub mod widgets;
 
 pub use anim::{AnimationManager, Motion};
 pub use app::{testing, App, BoxedApp, Context, Dialog, ViewContext};
+#[cfg(feature = "backdrop")]
+pub use frame::Backdrop;
+pub use interact::{Modifiers, MouseButton};
 pub use testing::TestApp;
-pub use theme::{Theme, ThemeMode, ACCENTS};
+pub use theme::{Theme, ThemeMode, ThemeTokens, ACCENTS};
 
 /// Application startup result, matching [`frame::run_scene`].
 pub type Result<T> = std::result::Result<T, String>;

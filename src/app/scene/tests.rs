@@ -31,7 +31,7 @@ impl TextMeasure for Meter {
 
 impl<S, M, V, U> AppScene<S, M, V, U>
 where
-    M: Clone,
+    M: Clone + 'static,
     V: Fn(&S, &mut ViewContext<'_>) -> View<M>,
     U: FnMut(&mut S, M, &mut Context<M>),
 {

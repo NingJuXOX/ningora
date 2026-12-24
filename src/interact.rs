@@ -3,6 +3,21 @@
 use crate::anim::{AnimationManager, TrackId, CH_FOCUS, CH_HOVER, CH_PRESS, FOCUS, HOVER, PRESS};
 use crate::geom::Rect;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Visual {
     pub hover: f32,

@@ -46,6 +46,21 @@ thread_local! {
     static SHADOW_NS: Cell<u64> = const { Cell::new(0) };
     static BODY_NS: Cell<u64> = const { Cell::new(0) };
     static IMAGES: RefCell<Vec<CachedImage>> = const { RefCell::new(Vec::new()) };
+    static LAST_TARGET: Cell<usize> = const { Cell::new(0) };
+}
+
+fn sync_target(target: &ID2D1HwndRenderTarget) {
+    use windows::core::Interface;
+    let raw = target.as_raw() as usize;
+    if LAST_TARGET.get() != raw {
+        #[cfg(feature = "device-widgets")]
+        fx::reset();
+        BRUSHES.with(|slot| slot.borrow_mut().clear());
+        IMAGES.with(|slot| slot.borrow_mut().clear());
+        #[cfg(feature = "device-widgets")]
+        crate::tray_icon::drop_bitmaps();
+        LAST_TARGET.set(raw);
+    }
 }
 
 struct CachedImage {
@@ -148,6 +163,7 @@ pub fn drop_brushes() {
     IMAGES.with(|slot| slot.borrow_mut().clear());
     #[cfg(feature = "device-widgets")]
     crate::tray_icon::drop_bitmaps();
+    LAST_TARGET.set(0);
 }
 
 /// Draws a straight RGBA image. The bitmap is cached by `key`, a caller-computed
@@ -165,6 +181,7 @@ pub fn image(
     if dest.w < 1.0 || dest.h < 1.0 || opacity <= 0.01 {
         return false;
     }
+    sync_target(target);
     let cached = IMAGES.with(|slot| find_image(&slot.borrow(), key));
     let bitmap = match cached {
         Some(bitmap) => bitmap,
@@ -305,20 +322,38 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn open(write: &IDWriteFactory) -> windows::core::Result<Self> {
+        Self::open_with(write, "Microsoft YaHei UI", 22.0, 14.0, 12.0, 16.0)
+    }
+
+    pub fn open_with(
+        write: &IDWriteFactory,
+        family: &str,
+        title_size: f32,
+        body_size: f32,
+        caption_size: f32,
+        mono_size: f32,
+    ) -> windows::core::Result<Self> {
         WRITE.with(|slot| *slot.borrow_mut() = Some(write.clone()));
         Ok(Self {
-            title: text_format(write, 22.0, true, false, false)?,
-            section: text_format(write, 13.0, true, false, false)?,
+            title: text_format_family(write, family, title_size, true, false, false)?,
+            section: text_format_family(
+                write,
+                family,
+                (body_size - 1.0).max(8.0),
+                true,
+                false,
+                false,
+            )?,
             body: {
-                let body = text_format(write, 14.0, false, false, false)?;
+                let body = text_format_family(write, family, body_size, false, false, false)?;
                 BODY.with(|slot| *slot.borrow_mut() = Some(body.clone()));
                 body
             },
-            body_center: text_format(write, 14.0, false, true, false)?,
-            control: text_format(write, 14.0, true, true, false)?,
-            caption: text_format(write, 12.0, false, false, false)?,
-            caption_center: text_format(write, 12.0, false, true, false)?,
-            percent: text_format(write, 22.0, true, true, false)?,
+            body_center: text_format_family(write, family, body_size, false, true, false)?,
+            control: text_format_family(write, family, body_size, true, true, false)?,
+            caption: text_format_family(write, family, caption_size, false, false, false)?,
+            caption_center: text_format_family(write, family, caption_size, false, true, false)?,
+            percent: text_format_family(write, family, title_size, true, true, false)?,
             #[cfg(feature = "device-widgets")]
             device_name: single_line(write, 18.0)?,
             #[cfg(feature = "device-widgets")]
@@ -329,7 +364,7 @@ impl Fonts {
             reading_small: text_format(write, 32.0, true, true, false)?,
             icon: icon_format(write, 16.0)?,
             area: {
-                let area = text_format(write, 16.0, false, false, true)?;
+                let area = text_format_family(write, family, mono_size, false, false, true)?;
                 // SAFETY: sets a property on a text format this module created.
                 unsafe { area.SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER)? };
                 AREA.with(|slot| *slot.borrow_mut() = Some(area.clone()));
@@ -377,6 +412,7 @@ fn single_line(write: &IDWriteFactory, size: f32) -> windows::core::Result<IDWri
     Ok(format)
 }
 
+#[cfg(feature = "device-widgets")]
 fn text_format(
     write: &IDWriteFactory,
     size: f32,
@@ -384,7 +420,18 @@ fn text_format(
     center: bool,
     top: bool,
 ) -> windows::core::Result<IDWriteTextFormat> {
-    let family = wide("Microsoft YaHei UI");
+    text_format_family(write, "Microsoft YaHei UI", size, strong, center, top)
+}
+
+fn text_format_family(
+    write: &IDWriteFactory,
+    family_name: &str,
+    size: f32,
+    strong: bool,
+    center: bool,
+    top: bool,
+) -> windows::core::Result<IDWriteTextFormat> {
+    let family = wide(family_name);
     let locale = wide("zh-cn");
     let weight = if strong {
         DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -444,6 +491,7 @@ fn color_f(rgb: [u8; 3], alpha: f32) -> D2D1_COLOR_F {
 }
 
 fn brush(target: &ID2D1HwndRenderTarget, rgb: [u8; 3], alpha: f32) -> Option<ID2D1SolidColorBrush> {
+    sync_target(target);
     let step = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
     if step == 0 {
         return None;

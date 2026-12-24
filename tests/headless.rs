@@ -474,3 +474,69 @@ fn wrap_row_and_auto_grid_reflow_on_resize() -> ningora::Result<()> {
     assert!(app.node("g2")?.bounds.y > app.node("g0")?.bounds.y);
     Ok(())
 }
+
+#[test]
+fn context_menu_double_click_shortcuts_drop_files_and_open_window() -> ningora::Result<()> {
+    use std::path::PathBuf;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Context,
+        Double,
+        Shortcut,
+        Dropped(Vec<PathBuf>),
+        OpenChild,
+    }
+    #[derive(Default)]
+    struct State {
+        events: Vec<String>,
+    }
+
+    let mut app = App::new("Main", State::default())
+        .size(360, 240)
+        .on_key(|vk, mods| {
+            (vk == 0x4B && mods.ctrl && mods.alt && !mods.shift).then_some(Msg::Shortcut)
+        })
+        .on_drop_files(|paths| Some(Msg::Dropped(paths)))
+        .view(|_| {
+            col![View::button("Target", Msg::OpenChild)
+                .key("target")
+                .on_context_menu(Msg::Context)
+                .on_double_click(Msg::Double),]
+            .padding(16.0)
+        })
+        .update_with(|state, msg, ctx| match msg {
+            Msg::Context => state.events.push("context".into()),
+            Msg::Double => state.events.push("double".into()),
+            Msg::Shortcut => state.events.push("shortcut".into()),
+            Msg::Dropped(paths) => state.events.push(format!("drop:{}", paths.len())),
+            Msg::OpenChild => {
+                let child = App::new("Inspector", ())
+                    .size(280, 200)
+                    .view(|_| View::text("Child"))
+                    .update(|_, ()| {})
+                    .into_scene();
+                ctx.open_window(child);
+            }
+        })
+        .test();
+
+    app.right_click("target")?;
+    app.double_click("target")?;
+    assert!(app.press_key(
+        0x4B,
+        Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::default()
+        }
+    ));
+    app.drop_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+    app.click("target")?;
+    assert_eq!(
+        app.state().events,
+        ["context", "double", "shortcut", "drop:2"]
+    );
+    assert_eq!(app.opened_windows(), ["Inspector"]);
+    Ok(())
+}

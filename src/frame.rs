@@ -1,9 +1,14 @@
-//! Shared product and gallery window runner. Wait on the frame timer, then paint in DIP.
+//! Shared product and gallery window runner. Supports one or more windows on
+//! the UI thread, sharing a single message pump, Direct2D/DirectWrite factories
+//! and high-resolution frame timer.
 
 use crate::geom::{physical, to_dip};
+use crate::interact::{Modifiers, MouseButton};
 use crate::paint::{self, Fonts};
-use crate::theme::{system_contrast, system_light, Palette};
+use crate::theme::{system_contrast, system_light, Palette, ThemeTokens};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -24,6 +29,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+};
+#[cfg(feature = "backdrop")]
+use windows::Win32::Graphics::Dwm::{
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWM_SYSTEMBACKDROP_TYPE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -47,55 +57,74 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CONTROL, VK_SHIFT,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, IsWindow, KillTimer, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM, MINMAXINFO,
-    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
 const IDLE_TIMER: usize = 1;
 const WM_WAKE: u32 = 0x8001;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_DROPFILES: u32 = 0x0233;
+const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_CHAR: u32 = 0x0102;
 const WM_IME_CHAR: u32 = 0x0286;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 
+/// Optional Windows 11 system backdrop material (`backdrop` feature).
+#[cfg(feature = "backdrop")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    #[default]
+    None,
+    Mica,
+    MicaAlt,
+    Acrylic,
+}
+
 thread_local! {
-    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static SHARED: RefCell<Option<SharedDraw>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<HashMap<isize, WindowState>> = RefCell::new(HashMap::new());
     static PACER: RefCell<Option<FramePacer>> = const { RefCell::new(None) };
     static BEAT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-    static WINDOW: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static IME_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-struct App {
-    scene: Option<Box<dyn Scene>>,
+struct SharedDraw {
     factory: ID2D1Factory,
+    write: IDWriteFactory,
     fonts: Fonts,
+}
+
+struct WindowState {
+    scene: Option<Box<dyn Scene>>,
     target: Option<ID2D1HwndRenderTarget>,
+    custom_fonts: Option<Fonts>,
     render_dpi: u32,
     last_tick: Instant,
     tracking: bool,
     pointer_dirty: bool,
     dark_frame: bool,
+    #[cfg(feature = "backdrop")]
+    backdrop: Backdrop,
     design: (f32, f32),
     uia: Option<crate::ui::uia::AccessibilityBridge>,
 }
 
 /// Requests one frame on a product window from any thread.
-///
-/// Background workers call this after committing a result. It posts a private
-/// message rather than asking the scene to stay busy while the job runs; a
-/// failed post (for example after the window is gone) is simply `false`.
 pub fn wake(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
@@ -111,8 +140,6 @@ pub fn wake(hwnd: isize) -> bool {
 }
 
 /// A page driven by the shared Ningora window host.
-/// Both product panels and `ningora-gallery` implement this trait; window
-/// lifecycle, DPI, input dispatch and frame pacing live here only.
 pub trait Scene {
     fn title(&self) -> &str;
     fn class_name(&self) -> &str;
@@ -122,24 +149,23 @@ pub trait Scene {
         (720.0, 480.0)
     }
     /// Optional preview DPI owned by the scene (used by the gallery's DPI chips).
-    /// `None` follows the monitor. The host reconciles this after input and
-    /// system DPI changes without asking the scene to redraw continuously.
     fn preferred_dpi(&self) -> Option<u32> {
         None
     }
     fn attach(&mut self, hwnd: isize);
     fn set_dpi(&mut self, dpi: u32);
     fn set_system_light(&mut self, light: bool);
-    /// Windows High Contrast became active/inactive or its system colours changed.
-    /// Scenes that own a Theme can select the supplied palette until the next refresh.
     fn set_system_contrast(&mut self, _contrast: Option<Palette>) {}
-    /// The declarative runtime's latest semantic nodes, in window DIP coordinates.
-    /// The host publishes them to Windows UI Automation after each paint. Scenes
-    /// using the low-level immediate-mode widgets return an empty slice.
+    fn theme_tokens(&self) -> Option<&ThemeTokens> {
+        None
+    }
+    #[cfg(feature = "backdrop")]
+    fn backdrop(&self) -> Backdrop {
+        Backdrop::None
+    }
     fn accessibility(&self) -> &[crate::ui::AccessibilityNode] {
         &[]
     }
-    /// A UIA request posted to the window thread. Return true when consumed.
     fn accessibility_action(
         &mut self,
         _node: u64,
@@ -148,16 +174,12 @@ pub trait Scene {
         false
     }
     fn hand_cursor(&self) -> bool;
-    /// True when the pointer rests on editable text, so the cursor becomes an I-beam.
     fn text_cursor(&self) -> bool {
         false
     }
-    /// Caret line rect in DIP client coordinates while a text field is focused.
-    /// The host anchors the IME composition and candidate windows to it.
     fn ime_caret(&self) -> Option<crate::geom::Rect> {
         None
     }
-
     fn inline_ime(&self) -> bool {
         false
     }
@@ -167,7 +189,6 @@ pub trait Scene {
     fn ime_commit(&mut self, _text: &str) -> bool {
         false
     }
-
     fn dark_caption(&self) -> bool;
     fn frame(&mut self, dt: f32) -> bool;
     fn wants_frames(&self) -> bool;
@@ -175,14 +196,31 @@ pub trait Scene {
     fn pointer_leave(&mut self);
     fn pointer_down(&mut self, x: f32, y: f32) -> bool;
     fn pointer_up(&mut self, x: f32, y: f32) -> bool;
+    fn mouse_down(&mut self, button: MouseButton, x: f32, y: f32) -> bool {
+        matches!(button, MouseButton::Left) && self.pointer_down(x, y)
+    }
+    fn mouse_up(&mut self, button: MouseButton, x: f32, y: f32) -> bool {
+        matches!(button, MouseButton::Left) && self.pointer_up(x, y)
+    }
+    fn double_click(&mut self, _button: MouseButton, _x: f32, _y: f32) -> bool {
+        false
+    }
     fn wheel(&mut self, delta: i32);
+    fn wheel_horizontal(&mut self, _delta: i32) {}
     fn key(&mut self, vk: u16, shift: bool) -> bool;
-    /// Key-down with the modifier state the host actually observed. The default
-    /// keeps older scenes working; declarative scenes forward all three values.
     fn key_with_modifiers(&mut self, vk: u16, shift: bool, _ctrl: bool) -> bool {
         self.key(vk, shift)
     }
+    fn key_input(&mut self, vk: u16, modifiers: Modifiers) -> bool {
+        self.key_with_modifiers(vk, modifiers.shift, modifiers.ctrl)
+    }
     fn insert_char(&mut self, ch: char) -> bool;
+    fn accepts_file_drop(&self) -> bool {
+        false
+    }
+    fn files_dropped(&mut self, _paths: Vec<PathBuf>) -> bool {
+        false
+    }
     fn paint(&mut self, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32);
     fn idle(&mut self) -> bool {
         false
@@ -194,10 +232,7 @@ pub trait Scene {
     fn child_brush(&self) -> isize {
         0
     }
-    /// Caption colors. Called after EndDraw so a DWM update cannot stall the client paint.
     fn sync_caption(&mut self, _hwnd: isize) {}
-    /// Called after EndDraw and caption sync. `at` is the EndDraw instant, before caption work.
-    /// Return true to close the window.
     fn on_presented(&mut self, _at: Instant) -> bool {
         false
     }
@@ -232,15 +267,11 @@ impl FramePacer {
         })
     }
 
-    /// The one-shot timer has signaled. The next [`arm`] must schedule a new beat.
     fn note_fired(&self) {
         self.armed.set(false);
     }
 
     fn arm(&self, micros: i64) {
-        // A pending beat already has a deadline. Resetting it from a mouse move
-        // or a nested invalidate pushes that deadline out, so the animation
-        // freezes for the whole burst and then continues — the mid-transition hitch.
         if self.armed.get() {
             return;
         }
@@ -253,8 +284,24 @@ impl FramePacer {
     }
 }
 
-pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
-    enable_dpi();
+fn ensure_shared() -> Result<(), String> {
+    let exists = SHARED.with(|slot| slot.borrow().is_some());
+    if exists {
+        return Ok(());
+    }
+    let (factory, write, fonts) = create_draw()?;
+    SHARED.with(|slot| {
+        *slot.borrow_mut() = Some(SharedDraw {
+            factory,
+            write,
+            fonts,
+        });
+    });
+    Ok(())
+}
+
+fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
+    ensure_shared()?;
     let dpi = primary_dpi();
     scene.set_dpi(dpi);
     scene.set_system_light(system_light());
@@ -262,38 +309,90 @@ pub fn run_scene(mut scene: Box<dyn Scene>) -> Result<(), String> {
     let design = scene.design_size();
     let title = scene.title().to_owned();
     let class_name = scene.class_name().to_owned();
+    let accepts_drop = scene.accepts_file_drop();
+    let custom_fonts = scene.theme_tokens().and_then(|tokens| {
+        let default = ThemeTokens::default();
+        if tokens.font_family == default.font_family
+            && tokens.title_size == default.title_size
+            && tokens.body_size == default.body_size
+            && tokens.caption_size == default.caption_size
+            && tokens.mono_size == default.mono_size
+        {
+            return None;
+        }
+        SHARED.with(|slot| {
+            let shared = slot.borrow();
+            let write = &shared.as_ref()?.write;
+            Fonts::open_with(
+                write,
+                &tokens.font_family,
+                tokens.title_size,
+                tokens.body_size,
+                tokens.caption_size,
+                tokens.mono_size,
+            )
+            .ok()
+        })
+    });
+    #[cfg(feature = "backdrop")]
+    let backdrop = scene.backdrop();
+
     let hwnd = create_window(&class_name, &title, design, dpi)?;
+    if accepts_drop {
+        // SAFETY: hwnd is a valid live window created on this thread.
+        unsafe { DragAcceptFiles(hwnd, true) };
+    }
     scene.attach(hwnd.0 as isize);
-    let (factory, fonts) = create_draw()?;
-    let pacer = FramePacer::open().map_err(|error| error.to_string())?;
-    BEAT.with(|slot| slot.set(pacer.timer.0 as isize));
-    WINDOW.with(|slot| slot.set(hwnd.0 as isize));
-    pacer.arm(frame_micros(display_hz()));
-    PACER.with(|slot| *slot.borrow_mut() = Some(pacer));
     let render_dpi = window_dpi(hwnd);
     scene.set_dpi(render_dpi);
     let dark_frame = scene.dark_caption();
-    APP.with(|slot| {
-        *slot.borrow_mut() = Some(App {
-            scene: Some(scene),
-            factory,
-            fonts,
-            target: None,
-            render_dpi,
-            last_tick: Instant::now(),
-            tracking: false,
-            pointer_dirty: false,
-            dark_frame,
-            design,
-            uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
-        });
+    WINDOWS.with(|slot| {
+        slot.borrow_mut().insert(
+            hwnd.0 as isize,
+            WindowState {
+                scene: Some(scene),
+                target: None,
+                custom_fonts,
+                render_dpi,
+                last_tick: Instant::now(),
+                tracking: false,
+                pointer_dirty: false,
+                dark_frame,
+                #[cfg(feature = "backdrop")]
+                backdrop,
+                design,
+                uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
+            },
+        );
     });
+    #[cfg(feature = "backdrop")]
+    apply_frame(hwnd, dark_frame, backdrop);
+    #[cfg(not(feature = "backdrop"))]
     apply_frame(hwnd, dark_frame);
     // SAFETY: the window was just created on this thread.
     let shown = unsafe { ShowWindow(hwnd, SW_SHOW) };
     let _visible = shown.as_bool();
     apply_dpi(hwnd, design, render_dpi, None);
+    Ok(hwnd)
+}
+
+/// Open the primary window and run the message loop until all windows close.
+pub fn run_scene(scene: Box<dyn Scene>) -> Result<(), String> {
+    enable_dpi();
+    let _hwnd = init_window(scene)?;
+    let pacer = FramePacer::open().map_err(|error| error.to_string())?;
+    BEAT.with(|slot| slot.set(pacer.timer.0 as isize));
+    pacer.arm(frame_micros(display_hz()));
+    PACER.with(|slot| *slot.borrow_mut() = Some(pacer));
     pump()
+}
+
+/// Open an additional window sharing the active UI thread's message loop and
+/// frame pacer. Must be called from the UI thread while `run_scene` is running.
+pub fn open_scene(scene: Box<dyn Scene>) -> Result<isize, String> {
+    let hwnd = init_window(scene)?;
+    arm_beat();
+    Ok(hwnd.0 as isize)
 }
 
 fn enable_dpi() {
@@ -316,7 +415,7 @@ fn primary_dpi() -> u32 {
 }
 
 fn window_dpi(hwnd: HWND) -> u32 {
-    // SAFETY: hwnd is the studio window, already created.
+    // SAFETY: hwnd is a valid window created on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     if dpi >= 96 {
         dpi
@@ -325,7 +424,7 @@ fn window_dpi(hwnd: HWND) -> u32 {
     }
 }
 
-fn create_draw() -> Result<(ID2D1Factory, Fonts), String> {
+fn create_draw() -> Result<(ID2D1Factory, IDWriteFactory, Fonts), String> {
     let options = D2D1_FACTORY_OPTIONS::default();
     // SAFETY: options is a local. The factory is single-threaded, matching the window proc.
     let factory: ID2D1Factory =
@@ -335,7 +434,7 @@ fn create_draw() -> Result<(ID2D1Factory, Fonts), String> {
     let write: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
         .map_err(|error| error.to_string())?;
     let fonts = Fonts::open(&write).map_err(|error| error.to_string())?;
-    Ok((factory, fonts))
+    Ok((factory, write, fonts))
 }
 
 fn create_window(
@@ -348,10 +447,10 @@ fn create_window(
     let title = wide(title);
     // SAFETY: the module handle is the current exe. The class name outlives registration.
     let instance = unsafe { GetModuleHandleW(None) }.map_err(|error| error.to_string())?;
-    // SAFETY: loads a system-defined cursor; the handle stays owned by the system and is only passed on to SetCursor.
+    // SAFETY: loads a system-defined cursor; the handle stays owned by the system.
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.map_err(|error| error.to_string())?;
     let window_class = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
+        style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
         lpfnWndProc: Some(wndproc),
         hInstance: instance.into(),
         hCursor: cursor,
@@ -387,6 +486,10 @@ fn create_window(
     Ok(hwnd)
 }
 
+fn live_hwnds() -> Vec<isize> {
+    WINDOWS.with(|slot| slot.borrow().keys().copied().collect())
+}
+
 fn pump() -> Result<(), String> {
     let mut message = MSG::default();
     loop {
@@ -408,8 +511,7 @@ fn pump() -> Result<(), String> {
                         pacer.note_fired();
                     }
                 });
-                let raw = WINDOW.with(std::cell::Cell::get);
-                if raw != 0 {
+                for raw in live_hwnds() {
                     tick(HWND(raw as *mut core::ffi::c_void));
                 }
             }
@@ -450,27 +552,33 @@ fn pump() -> Result<(), String> {
 }
 
 fn flush_scene() {
-    let needs = APP.with(|slot| {
+    let pending: Vec<isize> = WINDOWS.with(|slot| {
         slot.borrow()
-            .as_ref()
-            .is_some_and(|app| app.scene.as_ref().is_some_and(|scene| scene.needs_flush()))
+            .iter()
+            .filter_map(|(&raw, win)| {
+                win.scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.needs_flush())
+                    .then_some(raw)
+            })
+            .collect()
     });
-    if !needs {
-        return;
-    }
-    let mut scene = APP.with(|slot| slot.borrow_mut().as_mut().and_then(|app| app.scene.take()));
-    if let Some(scene) = scene.as_mut() {
-        scene.flush();
-    }
-    APP.with(|slot| {
-        if let Some(app) = slot.borrow_mut().as_mut() {
-            if app.scene.is_none() {
-                app.scene = scene;
-            }
+    for raw in pending {
+        let mut scene = WINDOWS.with(|slot| {
+            slot.borrow_mut()
+                .get_mut(&raw)
+                .and_then(|win| win.scene.take())
+        });
+        if let Some(scene) = scene.as_mut() {
+            scene.flush();
         }
-    });
-    let raw = WINDOW.with(std::cell::Cell::get);
-    if raw != 0 {
+        WINDOWS.with(|slot| {
+            if let Some(win) = slot.borrow_mut().get_mut(&raw) {
+                if win.scene.is_none() {
+                    win.scene = scene;
+                }
+            }
+        });
         invalidate(HWND(raw as *mut core::ffi::c_void));
     }
 }
@@ -523,7 +631,6 @@ fn outer_size(dip_w: f32, dip_h: f32, dpi: u32) -> (i32, i32) {
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     // SAFETY: reads a global screen metric; the call takes no pointers.
     let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    // WM_GETMINMAXINFO applies the scene's own minimum tracking size.
     width = width.min(screen_w - 48).max(1);
     height = height.min(screen_h - 64).max(1);
     (width, height)
@@ -544,7 +651,7 @@ fn apply_dpi(hwnd: HWND, design: (f32, f32), dpi: u32, origin: Option<RECT>) {
     } else {
         center(width, height)
     };
-    // SAFETY: hwnd is the studio window. SWP_NOZORDER keeps the z-order.
+    // SAFETY: hwnd is a live window owned by this thread. SWP_NOZORDER keeps the z-order.
     let _moved = unsafe {
         SetWindowPos(
             hwnd,
@@ -563,8 +670,6 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn frame_micros(hz: u32) -> i64 {
-    // Keep the display cadence up to 144 Hz. Dividing by floor(hz / 72)
-    // halved the rate at 144 Hz and throttled fast displays to 80 Hz.
     1_000_000 / i64::from(hz.clamp(30, 144))
 }
 
@@ -598,29 +703,78 @@ fn pointer(lparam: LPARAM, dpi: u32) -> (f32, f32) {
     (to_dip(x, dpi), to_dip(y, dpi))
 }
 
+fn current_modifiers() -> Modifiers {
+    // SAFETY: GetKeyState reads this UI thread's keyboard state.
+    unsafe {
+        Modifiers {
+            shift: (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+            ctrl: (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+            alt: (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0,
+            win: (GetKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0
+                || (GetKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0,
+        }
+    }
+}
+
+fn handle_drop_files(hwnd: HWND, wparam: WPARAM) {
+    let hdrop = HDROP(wparam.0 as *mut core::ffi::c_void);
+    // SAFETY: queries the number of dropped files from the shell HDROP handle.
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+    let mut paths = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        // SAFETY: queries the UTF-16 length (excluding NUL) of entry `i`.
+        let len = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
+        let mut buf = vec![0u16; len + 1];
+        // SAFETY: buf is sized to hold the full path and NUL terminator.
+        let got = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
+        buf.truncate(got.min(buf.len()));
+        paths.push(PathBuf::from(String::from_utf16_lossy(&buf)));
+    }
+    // SAFETY: releases the shell HDROP allocation once all paths have been copied.
+    unsafe { DragFinish(hdrop) };
+    if paths.is_empty() {
+        return;
+    }
+    let key = hwnd.0 as isize;
+    let dirty = WINDOWS.with(|slot| {
+        slot.borrow_mut()
+            .get_mut(&key)
+            .and_then(|win| win.scene.as_mut())
+            .is_some_and(|scene| scene.files_dropped(paths))
+    });
+    if dirty {
+        invalidate(hwnd);
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let key = hwnd.0 as isize;
     if msg == WM_DESTROY {
         // SAFETY: the idle timer belongs to this window.
         let _stopped = unsafe { KillTimer(hwnd, IDLE_TIMER) };
-        // Disconnect UIA outside the RefCell borrow and release Direct2D on
-        // the window thread, before Windows starts process teardown.
-        if let Some(mut app) = APP.with(|slot| slot.borrow_mut().take()) {
-            drop(app.uia.take());
+        let empty = if let Some(mut win) = WINDOWS.with(|slot| slot.borrow_mut().remove(&key)) {
+            drop(win.uia.take());
+            win.target = None;
+            WINDOWS.with(|slot| slot.borrow().is_empty())
+        } else {
+            WINDOWS.with(|slot| slot.borrow().is_empty())
+        };
+        if empty {
             paint::drop_brushes();
-            app.target = None;
+            SHARED.with(|slot| *slot.borrow_mut() = None);
+            BEAT.with(|slot| slot.set(0));
+            PACER.with(|slot| *slot.borrow_mut() = None);
+            // SAFETY: the last window is closing; quit this thread's message loop.
+            unsafe { PostQuitMessage(0) };
         }
-        BEAT.with(|slot| slot.set(0));
-        PACER.with(|slot| *slot.borrow_mut() = None);
-        // SAFETY: this window is closing.
-        unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
     if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
         let focused = msg == WM_SETFOCUS;
-        let events = APP.with(|slot| {
+        let events = WINDOWS.with(|slot| {
             slot.borrow_mut()
-                .as_mut()
-                .and_then(|app| app.uia.as_mut())
+                .get_mut(&key)
+                .and_then(|win| win.uia.as_mut())
                 .and_then(|uia| uia.update_window_focus_state(focused))
         });
         if let Some(events) = events {
@@ -630,27 +784,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == crate::ui::uia::ACTION_MESSAGE {
         let request = crate::ui::uia::take_action(lparam.0);
         let handled = request.as_ref().is_some_and(|request| {
-            APP.with(|slot| {
-                let mut cell = slot.borrow_mut();
-                cell.as_mut()
-                    .and_then(|app| app.scene.as_mut())
+            WINDOWS.with(|slot| {
+                slot.borrow_mut()
+                    .get_mut(&key)
+                    .and_then(|win| win.scene.as_mut())
                     .is_some_and(|scene| scene.accessibility_action(request.node, &request.action))
             })
         });
         if handled {
-            // SAFETY: redraw only this live window after the scene changed state.
             invalidate(hwnd);
         }
         return LRESULT(0);
     }
     if msg == WM_GETOBJECT {
-        // Do not convert inside APP.with: AccessKit deliberately defers COM/UIA
-        // activation until after the adapter borrow is released. Converting
-        // under the borrow can synchronously re-enter WM_GETOBJECT and panic.
-        let reply = APP.with(|slot| {
+        let reply = WINDOWS.with(|slot| {
             let mut state = slot.borrow_mut();
-            let app = state.as_mut()?;
-            app.uia.as_mut()?.get_object(wparam.0, lparam.0)
+            let win = state.get_mut(&key)?;
+            win.uia.as_mut()?.get_object(wparam.0, lparam.0)
         });
         if let Some(reply) = reply {
             let result: accesskit_windows::LRESULT = reply.into();
@@ -661,14 +811,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(1);
     }
     if msg == WM_CTLCOLOREDIT {
-        // Showing a child edit sends this message while paint still holds the scene.
-        let brush = APP.with(|slot| {
+        let brush = WINDOWS.with(|slot| {
             slot.try_borrow()
                 .ok()
                 .and_then(|guard| {
                     guard
-                        .as_ref()
-                        .and_then(|app| app.scene.as_ref())
+                        .get(&key)
+                        .and_then(|win| win.scene.as_ref())
                         .map(|scene| scene.child_brush())
                 })
                 .unwrap_or(0)
@@ -682,17 +831,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_WAKE {
-        // A worker committed new state. Step the scene once; this also polls
-        // the completion and decides whether an animation needs more frames.
         tick(hwnd);
         invalidate(hwnd);
         return LRESULT(0);
     }
     if msg == WM_TIMER {
-        let dirty = APP.with(|slot| {
+        let dirty = WINDOWS.with(|slot| {
             slot.borrow_mut()
-                .as_mut()
-                .and_then(|app| app.scene.as_mut())
+                .get_mut(&key)
+                .and_then(|win| win.scene.as_mut())
                 .is_some_and(|scene| scene.idle())
         });
         if dirty {
@@ -704,10 +851,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: queries the dpi of a window this module created.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi = if dpi >= 96 { dpi } else { 96 };
-        let Some((width, height)) = APP.with(|slot| {
+        let Some((width, height)) = WINDOWS.with(|slot| {
             slot.borrow()
-                .as_ref()
-                .and_then(|app| app.scene.as_ref())
+                .get(&key)
+                .and_then(|win| win.scene.as_ref())
                 .map(|scene| scene.min_size())
         }) else {
             // SAFETY: before the scene is attached, use the system's default limits.
@@ -737,9 +884,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_SETTINGCHANGE {
         let light = system_light();
         let contrast = system_contrast();
-        APP.with(|slot| {
-            if let Some(app) = slot.borrow_mut().as_mut() {
-                if let Some(scene) = app.scene.as_mut() {
+        WINDOWS.with(|slot| {
+            if let Some(win) = slot.borrow_mut().get_mut(&key) {
+                if let Some(scene) = win.scene.as_mut() {
                     scene.set_system_light(light);
                     scene.set_system_contrast(contrast);
                 }
@@ -749,10 +896,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_SETCURSOR {
-        let text = APP.with(|slot| {
+        let text = WINDOWS.with(|slot| {
             slot.borrow()
-                .as_ref()
-                .and_then(|app| app.scene.as_ref())
+                .get(&key)
+                .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.text_cursor())
         });
         if text {
@@ -763,10 +910,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return LRESULT(1);
             }
         }
-        let hand = APP.with(|slot| {
+        let hand = WINDOWS.with(|slot| {
             slot.borrow()
-                .as_ref()
-                .and_then(|app| app.scene.as_ref())
+                .get(&key)
+                .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.hand_cursor())
         });
         if hand {
@@ -780,14 +927,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: forwards the untouched message parameters to the default window procedure.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+    if msg == WM_DROPFILES {
+        handle_drop_files(hwnd, wparam);
+        return LRESULT(0);
+    }
 
     let inline_ime = matches!(
         msg,
         WM_IME_SETCONTEXT | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
-    ) && APP.with(|slot| {
+    ) && WINDOWS.with(|slot| {
         slot.borrow()
-            .as_ref()
-            .and_then(|app| app.scene.as_ref())
+            .get(&key)
+            .and_then(|win| win.scene.as_ref())
             .is_some_and(|scene| scene.inline_ime())
     });
     if inline_ime && msg == WM_IME_SETCONTEXT {
@@ -811,19 +962,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION {
-        // Anchor the IME windows before DefWindowProcW creates or updates them.
         sync_ime_window(hwnd);
     }
 
-    if msg == WM_MOUSEMOVE
-        || msg == WM_LBUTTONDOWN
-        || msg == WM_LBUTTONUP
-        || msg == WM_MOUSEWHEEL
-        || msg == WM_MOUSELEAVE
-        || msg == WM_KEYDOWN
-        || msg == WM_CHAR
-        || msg == WM_IME_CHAR
-    {
+    if msg == WM_SYSKEYDOWN {
+        let modifiers = current_modifiers();
+        let handled = WINDOWS.with(|slot| {
+            slot.borrow_mut()
+                .get_mut(&key)
+                .and_then(|win| win.scene.as_mut())
+                .is_some_and(|scene| scene.key_input(wparam.0 as u16, modifiers))
+        });
+        if handled {
+            invalidate(hwnd);
+            return LRESULT(0);
+        }
+        // SAFETY: let Windows handle system chords like Alt+F4 when not consumed.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+
+    if matches!(
+        msg,
+        WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+            | WM_MOUSELEAVE
+            | WM_KEYDOWN
+            | WM_CHAR
+            | WM_IME_CHAR
+    ) {
         handle_input(hwnd, msg, wparam, lparam);
         return LRESULT(0);
     }
@@ -832,38 +1006,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 fn on_dpi(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let key = hwnd.0 as isize;
     let dpi = (wparam.0 as u32) & 0xffff;
     let dpi = if dpi >= 96 { dpi } else { 96 };
     // SAFETY: WM_DPICHANGED passes a pointer to a suggested RECT, valid for this call.
     let suggested = unsafe { *(lparam.0 as *const RECT) };
-    APP.with(|slot| {
+    let design = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(app) = guard.as_mut() else { return };
-        app.render_dpi = dpi;
-        app.target = None;
-        paint::drop_brushes();
-        if let Some(scene) = app.scene.as_mut() {
+        let win = guard.get_mut(&key)?;
+        win.render_dpi = dpi;
+        win.target = None;
+        if let Some(scene) = win.scene.as_mut() {
             scene.set_dpi(dpi);
         }
-        let design = app.design;
-        drop(guard);
-        apply_dpi(hwnd, design, dpi, Some(suggested));
+        Some(win.design)
     });
+    paint::drop_brushes();
+    if let Some(design) = design {
+        apply_dpi(hwnd, design, dpi, Some(suggested));
+    }
     let _ = sync_preferred_dpi(hwnd);
     invalidate(hwnd);
 }
 
-/// Applies a scene-owned preview DPI without posting WM_DPICHANGED (the
-/// monitor itself did not change). Target scaling follows `render_dpi`, as it
-/// does for a real per-monitor DPI change.
 fn sync_preferred_dpi(hwnd: HWND) -> bool {
-    let found = APP.with(|slot| {
+    let key = hwnd.0 as isize;
+    let found = WINDOWS.with(|slot| {
         let guard = slot.borrow();
-        let app = guard.as_ref()?;
+        let win = guard.get(&key)?;
         Some((
-            app.scene.as_ref()?.preferred_dpi()?.max(96),
-            app.render_dpi,
-            app.design,
+            win.scene.as_ref()?.preferred_dpi()?.max(96),
+            win.render_dpi,
+            win.design,
         ))
     });
     let Some((desired, current, design)) = found else {
@@ -872,40 +1046,36 @@ fn sync_preferred_dpi(hwnd: HWND) -> bool {
     if desired == current {
         return false;
     }
-    APP.with(|slot| {
-        if let Some(app) = slot.borrow_mut().as_mut() {
-            app.render_dpi = desired;
-            app.target = None;
-            paint::drop_brushes();
+    WINDOWS.with(|slot| {
+        if let Some(win) = slot.borrow_mut().get_mut(&key) {
+            win.render_dpi = desired;
+            win.target = None;
         }
     });
+    paint::drop_brushes();
     apply_dpi(hwnd, design, desired, None);
     invalidate(hwnd);
     true
 }
 
 fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
-    let dpi = APP.with(|slot| {
+    let key = hwnd.0 as isize;
+    let dpi = WINDOWS.with(|slot| {
         slot.borrow()
-            .as_ref()
-            .map(|app| app.render_dpi)
+            .get(&key)
+            .map(|win| win.render_dpi)
             .unwrap_or(96)
     });
     let (x, y) = pointer(lparam, dpi);
-    // SetFocus can synchronously dispatch WM_SETFOCUS, which borrows APP for UIA.
-    // Complete the native focus/capture changes before borrowing the scene.
     if msg == WM_LBUTTONDOWN {
-        // Finish cancellation against the old field before pointer input can
-        // focus a different one. IMM calls can re-enter the window procedure.
-        let inline = APP.with(|slot| {
+        let inline = WINDOWS.with(|slot| {
             slot.borrow()
-                .as_ref()
-                .and_then(|app| app.scene.as_ref())
+                .get(&key)
+                .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.inline_ime())
         });
         if inline {
-            // SAFETY: this is the window's own context, released before the
-            // scene is borrowed below; CPS_CANCEL never commits pending text.
+            // SAFETY: this is the window's own context, released before borrowing the scene.
             unsafe {
                 let context = ImmGetContext(hwnd);
                 if !context.is_invalid() {
@@ -925,17 +1095,17 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         // SAFETY: balance the capture taken on button down.
         let _released = unsafe { ReleaseCapture() };
     }
-    let dirty = APP.with(|slot| {
+    let dirty = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(app) = guard.as_mut() else {
+        let Some(win) = guard.get_mut(&key) else {
             return false;
         };
-        let Some(scene) = app.scene.as_mut() else {
+        let Some(scene) = win.scene.as_mut() else {
             return false;
         };
         let changed = match msg {
             WM_MOUSEMOVE => {
-                if !app.tracking {
+                if !win.tracking {
                     let mut event = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -944,33 +1114,35 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                     };
                     // SAFETY: event is a local describing this window.
                     let _tracked = unsafe { TrackMouseEvent(&mut event) };
-                    app.tracking = true;
+                    win.tracking = true;
                 }
                 scene.pointer_move(x, y)
             }
             WM_MOUSELEAVE => {
-                app.tracking = false;
+                win.tracking = false;
                 scene.pointer_leave();
                 true
             }
-            WM_LBUTTONDOWN => scene.pointer_down(x, y),
-            WM_LBUTTONUP => scene.pointer_up(x, y),
+            WM_LBUTTONDOWN => scene.mouse_down(MouseButton::Left, x, y),
+            WM_LBUTTONUP => scene.mouse_up(MouseButton::Left, x, y),
+            WM_LBUTTONDBLCLK => scene.double_click(MouseButton::Left, x, y),
+            WM_RBUTTONDOWN => scene.mouse_down(MouseButton::Right, x, y),
+            WM_RBUTTONUP => scene.mouse_up(MouseButton::Right, x, y),
+            WM_MBUTTONDOWN => scene.mouse_down(MouseButton::Middle, x, y),
+            WM_MBUTTONUP => scene.mouse_up(MouseButton::Middle, x, y),
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
                 scene.wheel(delta);
                 true
             }
+            WM_MOUSEHWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+                scene.wheel_horizontal(delta);
+                true
+            }
             WM_KEYDOWN => {
-                // WM_KEYDOWN's wParam is the virtual-key code, not a modifier
-                // bitmask. Query the thread's key state for the physical chord.
-                // SAFETY: GetKeyState reads this UI thread's keyboard state.
-                let (shift, ctrl) = unsafe {
-                    (
-                        (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
-                        (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
-                    )
-                };
-                scene.key_with_modifiers(wparam.0 as u16, shift, ctrl)
+                let modifiers = current_modifiers();
+                scene.key_input(wparam.0 as u16, modifiers)
             }
             WM_CHAR | WM_IME_CHAR => {
                 let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
@@ -983,13 +1155,11 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
             _ => false,
         };
         let repaint = changed || scene.wants_frames();
-        // A high-polling mouse can deliver many positions between two beats.
-        // Keep the latest input, but present the animation only once per beat.
         if repaint
             && matches!(msg, WM_MOUSEMOVE | WM_MOUSELEAVE)
             && PACER.with(|slot| slot.borrow().as_ref().is_some_and(|p| p.armed.get()))
         {
-            app.pointer_dirty = true;
+            win.pointer_dirty = true;
             return false;
         }
         repaint
@@ -999,16 +1169,12 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
-/// Places the IME composition window at the caret and the candidate list just
-/// below it. IMM32 takes client-area pixels of the window that owns the input
-/// context, so DIP scene coordinates are scaled by the render DPI here.
 fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
     let mut committed = None;
     let mut preview = String::new();
     let mut cursor = 0;
     if msg == WM_IME_COMPOSITION {
-        // SAFETY: the context belongs to this window and each buffer is sized
-        // from IMM's byte count. No APP borrow is held across native IME calls.
+        // SAFETY: the context belongs to this window and buffers are sized from IMM.
         unsafe {
             let context = ImmGetContext(hwnd);
             if !context.is_invalid() {
@@ -1030,8 +1196,6 @@ fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
                 if lparam.0 & GCS_RESULTSTR.0 as isize != 0 {
                     committed = Some(String::from_utf16_lossy(&read(GCS_RESULTSTR)));
                 }
-                // A result-only notification ends the current preedit. Other
-                // notifications may update only its cursor or attributes.
                 if committed.is_none() || lparam.0 & GCS_COMPSTR.0 as isize != 0 {
                     let units = read(GCS_COMPSTR);
                     let offset =
@@ -1045,11 +1209,12 @@ fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
             }
         }
     }
-    APP.with(|slot| {
+    let key = hwnd.0 as isize;
+    WINDOWS.with(|slot| {
         if let Some(scene) = slot
             .borrow_mut()
-            .as_mut()
-            .and_then(|app| app.scene.as_mut())
+            .get_mut(&key)
+            .and_then(|win| win.scene.as_mut())
         {
             if let Some(text) = committed {
                 scene.ime_commit(&text);
@@ -1063,16 +1228,24 @@ fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
 }
 
 fn sync_ime_window(hwnd: HWND) {
-    let found = APP.with(|slot| {
+    let key = hwnd.0 as isize;
+    let found = WINDOWS.with(|slot| {
         let guard = slot.borrow();
-        let app = guard.as_ref()?;
-        let caret = app.scene.as_ref()?.ime_caret()?;
+        let win = guard.get(&key)?;
+        let caret = win.scene.as_ref()?.ime_caret()?;
         let mut font = LOGFONTW::default();
-        let body = &app.fonts.body;
-        // SAFETY: the text format belongs to the live app; the fixed buffer
-        // includes space for the terminating NUL required by both APIs.
+        let shared_guard = SHARED.with(|s| {
+            let b = s.borrow();
+            b.as_ref().map(|sh| sh.fonts.body.clone())
+        });
+        let body = win
+            .custom_fonts
+            .as_ref()
+            .map(|f| &f.body)
+            .or(shared_guard.as_ref())?;
+        // SAFETY: the text format is live; buffer includes room for NUL.
         unsafe {
-            font.lfHeight = -physical(body.GetFontSize(), app.render_dpi).max(1);
+            font.lfHeight = -physical(body.GetFontSize(), win.render_dpi).max(1);
             font.lfWeight = body.GetFontWeight().0;
             if body.GetFontFamilyName(&mut font.lfFaceName).is_err() {
                 return None;
@@ -1080,9 +1253,9 @@ fn sync_ime_window(hwnd: HWND) {
         }
         Some((
             caret,
-            app.render_dpi,
+            win.render_dpi,
             font,
-            app.scene.as_ref()?.inline_ime(),
+            win.scene.as_ref()?.inline_ime(),
         ))
     });
     let Some((caret, dpi, font, inline)) = found else {
@@ -1091,16 +1264,13 @@ fn sync_ime_window(hwnd: HWND) {
     let x = physical(caret.x, dpi);
     let top = physical(caret.y, dpi);
     let below = physical(caret.bottom(), dpi) + physical(2.0, dpi);
-    // SAFETY: hwnd is this module's window. The IMM context is checked for
-    // validity and released with the same window; both form structs are valid
-    // locals for the duration of their calls.
+    // SAFETY: hwnd is this module's window; IMM context is balanced and locals outlive calls.
     unsafe {
         let himc = ImmGetContext(hwnd);
         if himc.is_invalid() {
             return;
         }
         if !inline {
-            // Native preedit is only used by scenes without inline composition.
             let _font = ImmSetCompositionFontW(himc, &font);
             let composition = COMPOSITIONFORM {
                 dwStyle: CFS_POINT,
@@ -1126,27 +1296,23 @@ fn sync_ime_window(hwnd: HWND) {
 }
 
 fn tick(hwnd: HWND) {
+    let key = hwnd.0 as isize;
     let now = Instant::now();
-    let still = APP.with(|slot| {
+    let still = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(app) = guard.as_mut() else {
+        let Some(win) = guard.get_mut(&key) else {
             return false;
         };
-        let elapsed = now.saturating_duration_since(app.last_tick).as_secs_f32();
-        // After idle, one frame step. The accumulated gap would jump the first pose.
+        let elapsed = now.saturating_duration_since(win.last_tick).as_secs_f32();
         let dt = if elapsed > 0.05 {
             1.0 / 60.0
         } else {
-            // A 144 Hz tick lasts less than 8 ms. Use actual elapsed time so
-            // faster displays do not accelerate the animation.
             elapsed.max(0.001)
         };
-        app.last_tick = now;
-        let pointer_dirty = std::mem::take(&mut app.pointer_dirty);
-        app.scene.as_mut().is_some_and(|scene| scene.frame(dt)) || pointer_dirty
+        win.last_tick = now;
+        let pointer_dirty = std::mem::take(&mut win.pointer_dirty);
+        win.scene.as_mut().is_some_and(|scene| scene.frame(dt)) || pointer_dirty
     });
-    // The timer is one-shot. A worker wake can race a pending beat; leave its
-    // deadline intact. Once idle, the pump consumes that beat without rearming.
     if still {
         invalidate(hwnd);
     }
@@ -1169,14 +1335,17 @@ fn arm_beat() {
 }
 
 fn resize_target(hwnd: HWND) {
+    let key = hwnd.0 as isize;
     let (w, h) = client_px(hwnd);
     if w == 0 || h == 0 {
         return;
     }
-    APP.with(|slot| {
+    WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(app) = guard.as_mut() else { return };
-        if let Some(target) = app.target.clone() {
+        let Some(win) = guard.get_mut(&key) else {
+            return;
+        };
+        if let Some(target) = win.target.clone() {
             let size = D2D_SIZE_U {
                 width: w,
                 height: h,
@@ -1184,92 +1353,101 @@ fn resize_target(hwnd: HWND) {
             // SAFETY: size is the current client area of this target's window.
             if unsafe { target.Resize(&size) }.is_ok() {
                 // SAFETY: dpi matches the window that owns the target.
-                unsafe { target.SetDpi(app.render_dpi as f32, app.render_dpi as f32) };
+                unsafe { target.SetDpi(win.render_dpi as f32, win.render_dpi as f32) };
                 return;
             }
-            app.target = None;
+            win.target = None;
             paint::drop_brushes();
         }
     });
 }
 
 fn paint_window(hwnd: HWND) {
+    let key = hwnd.0 as isize;
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: BeginPaint and EndPaint are paired on this HWND.
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    let (quit, events) = APP.with(|slot| {
+    let (quit, events) = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(app) = guard.as_mut() else {
+        let Some(win) = guard.get_mut(&key) else {
             return (false, None);
         };
-        if ensure_target(app, hwnd).is_err() {
+        if ensure_target(win, hwnd).is_err() {
             return (false, None);
         }
-        let Some(target) = app.target.clone() else {
+        let Some(target) = win.target.clone() else {
             return (false, None);
         };
         let (px_w, px_h) = client_px(hwnd);
-        // SAFETY: both pointers are locals and outlive the call.
         let mut used = 0.0f32;
         let mut ignored = 0.0f32;
-        // SAFETY: fills two out-parameters of a render target owned by this app.
+        // SAFETY: fills two out-parameters of a render target owned by this window.
         unsafe { target.GetDpi(&mut used, &mut ignored) };
         let dpi = if used >= 96.0 {
             used.round() as u32
         } else {
-            app.render_dpi.max(96)
+            win.render_dpi.max(96)
         };
-        // SAFETY: force the target onto the DPI we lay out with, so the right edge stays on screen.
+        // SAFETY: force the target onto the DPI we lay out with.
         unsafe { target.SetDpi(dpi as f32, dpi as f32) };
-        if dpi != app.render_dpi {
-            app.render_dpi = dpi;
-            if let Some(scene) = app.scene.as_mut() {
+        if dpi != win.render_dpi {
+            win.render_dpi = dpi;
+            if let Some(scene) = win.scene.as_mut() {
                 scene.set_dpi(dpi);
             }
         }
         let width = to_dip(px_w as i32, dpi);
         let height = to_dip(px_h as i32, dpi);
-        // SAFETY: BeginDraw and EndDraw are paired. The target belongs to this window.
+        // SAFETY: BeginDraw and EndDraw are paired.
         unsafe { target.BeginDraw() };
-        if let Some(scene) = app.scene.as_mut() {
-            scene.paint(&target, &app.fonts, width, height);
-        }
-        // Publish only after the scene has painted its latest semantic tree.
-        // AccessKit defers UIA notifications: raise them after EndDraw and
-        // after this APP borrow is released, because they can re-enter wndproc.
-        let events = app.uia.as_mut().and_then(|uia| {
-            app.scene
-                .as_ref()
-                .and_then(|scene| uia.publish(app.render_dpi, scene.title(), scene.accessibility()))
+        let shared_fonts = SHARED.with(|s| {
+            let b = s.borrow();
+            b.as_ref().map(|sh| {
+                // Fonts holds cloned COM pointers; keep borrow scoped via ref inside closure.
+                sh.fonts.title.clone()
+            })
         });
-        // SAFETY: balances BeginDraw. A failure means the device was lost; drop the target.
+        let _ = shared_fonts;
+        SHARED.with(|s| {
+            let shared = s.borrow();
+            let Some(shared) = shared.as_ref() else {
+                return;
+            };
+            let fonts = win.custom_fonts.as_ref().unwrap_or(&shared.fonts);
+            if let Some(scene) = win.scene.as_mut() {
+                scene.paint(&target, fonts, width, height);
+            }
+        });
+        let events = win.uia.as_mut().and_then(|uia| {
+            win.scene
+                .as_ref()
+                .and_then(|scene| uia.publish(win.render_dpi, scene.title(), scene.accessibility()))
+        });
+        // SAFETY: balances BeginDraw.
         let presented = if unsafe { target.EndDraw(None, None) }.is_err() {
-            app.target = None;
+            win.target = None;
             paint::drop_brushes();
             None
         } else {
-            // Stamp before DWM so caption work lands in the next present interval.
             Some(Instant::now())
         };
-        // DWM updates are synchronous. Calling them between BeginDraw and EndDraw
-        // stalls the frame still on screen — the theme fade hitched once, at the
-        // moment dark flipped past 0.5.
-        let dark = app.scene.as_ref().is_some_and(|scene| scene.dark_caption());
-        if dark != app.dark_frame {
-            app.dark_frame = dark;
+        let dark = win.scene.as_ref().is_some_and(|scene| scene.dark_caption());
+        if dark != win.dark_frame {
+            win.dark_frame = dark;
+            #[cfg(feature = "backdrop")]
+            apply_frame(hwnd, dark, win.backdrop);
+            #[cfg(not(feature = "backdrop"))]
             apply_frame(hwnd, dark);
         }
-        if let Some(scene) = app.scene.as_mut() {
+        if let Some(scene) = win.scene.as_mut() {
             scene.sync_caption(hwnd.0 as isize);
-            // Rebuilding the view can start a new motion after the previous
-            // beat has already fired. Only schedule, never repaint recursively.
             if scene.wants_frames() {
                 arm_beat();
             }
         }
         (
             presented.is_some_and(|at| {
-                app.scene
+                win.scene
                     .as_mut()
                     .is_some_and(|scene| scene.on_presented(at))
             }),
@@ -1280,8 +1458,15 @@ fn paint_window(hwnd: HWND) {
         events.raise();
     }
     if quit {
-        // SAFETY: this window's thread owns the message queue.
-        unsafe { PostQuitMessage(0) };
+        // SAFETY: close only this window instead of tearing down sibling windows.
+        let _posted = unsafe {
+            PostMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
     if !hdc.is_invalid() {
         // SAFETY: ps was filled by BeginPaint for this exact WM_PAINT.
@@ -1292,15 +1477,15 @@ fn paint_window(hwnd: HWND) {
     }
 }
 
-fn ensure_target(app: &mut App, hwnd: HWND) -> Result<(), String> {
+fn ensure_target(win: &mut WindowState, hwnd: HWND) -> Result<(), String> {
     let (w, h) = client_px(hwnd);
     if w == 0 || h == 0 {
         return Err("window is not shown yet".to_owned());
     }
-    if app.target.is_some() {
+    if win.target.is_some() {
         return Ok(());
     }
-    let dpi = app.render_dpi as f32;
+    let dpi = win.render_dpi as f32;
     let render = D2D1_RENDER_TARGET_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1318,16 +1503,44 @@ fn ensure_target(app: &mut App, hwnd: HWND) -> Result<(), String> {
         },
         presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
     };
-    // SAFETY: hwnd is the studio window. Both property structs outlive the call.
-    let target = unsafe { app.factory.CreateHwndRenderTarget(&render, &hwnd_props) }
+    let factory = SHARED
+        .with(|slot| slot.borrow().as_ref().map(|s| s.factory.clone()))
+        .ok_or_else(|| "graphics factory unavailable".to_owned())?;
+    // SAFETY: hwnd is a live window. Both property structs outlive the call.
+    let target = unsafe { factory.CreateHwndRenderTarget(&render, &hwnd_props) }
         .map_err(|error| error.to_string())?;
     // SAFETY: grayscale avoids ClearType fringes on the theme background.
     unsafe { target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-    app.target = Some(target);
+    win.target = Some(target);
     Ok(())
 }
 
+#[cfg(feature = "backdrop")]
+fn apply_frame(hwnd: HWND, dark: bool, backdrop: Backdrop) {
+    apply_frame_base(hwnd, dark);
+    let kind: DWM_SYSTEMBACKDROP_TYPE = match backdrop {
+        Backdrop::None => DWMSBT_NONE,
+        Backdrop::Mica => DWMSBT_MAINWINDOW,
+        Backdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
+        Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+    };
+    // SAFETY: documented DWM attribute on Windows 11; ignored gracefully on older OS versions.
+    let _backdrop = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &kind as *const DWM_SYSTEMBACKDROP_TYPE as *const core::ffi::c_void,
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+    };
+}
+
+#[cfg(not(feature = "backdrop"))]
 fn apply_frame(hwnd: HWND, dark: bool) {
+    apply_frame_base(hwnd, dark);
+}
+
+fn apply_frame_base(hwnd: HWND, dark: bool) {
     let dark_value: windows::Win32::Foundation::BOOL = dark.into();
     let corner = DWMWCP_ROUND;
     // SAFETY: both attributes are documented DWM window attributes. Failure is cosmetic.

@@ -68,6 +68,7 @@ pub(super) enum Command<M> {
     Toast(String, Duration),
     #[cfg_attr(not(feature = "dialog"), allow(dead_code))]
     Dialog(Dialog<M>),
+    OpenWindow(Box<dyn crate::frame::Scene>),
 }
 
 /// UI commands available during [`super::App::update_with`].
@@ -124,6 +125,10 @@ impl<M> Context<M> {
     pub fn dialog(&mut self, dialog: Dialog<M>) {
         self.commands.push(Command::Dialog(dialog));
     }
+    /// Open an additional window sharing this UI thread's message pump.
+    pub fn open_window(&mut self, scene: Box<dyn crate::frame::Scene>) {
+        self.commands.push(Command::OpenWindow(scene));
+    }
 }
 
 impl<M: Send + 'static> Context<M> {
@@ -131,6 +136,63 @@ impl<M: Send + 'static> Context<M> {
     /// delivered on the UI thread if the window is still alive.
     pub fn spawn(&self, job: impl FnOnce() -> M + Send + 'static) -> std::io::Result<()> {
         self.spawn_async(async move { job() })
+    }
+
+    /// Open a native Windows file-open dialog on a worker thread (`file-dialog` feature).
+    #[cfg(feature = "file-dialog")]
+    pub fn open_file(
+        &self,
+        title: impl Into<String>,
+        filters: Vec<(String, String)>,
+        on_pick: impl FnOnce(Option<std::path::PathBuf>) -> M + Send + 'static,
+    ) -> std::io::Result<()> {
+        let hwnd = self.hwnd;
+        let title = title.into();
+        self.spawn(move || {
+            let borrowed: Vec<(&str, &str)> = filters
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            on_pick(crate::file_dialog::open_file(hwnd, &title, &borrowed))
+        })
+    }
+
+    /// Open a native Windows file-save dialog on a worker thread (`file-dialog` feature).
+    #[cfg(feature = "file-dialog")]
+    pub fn save_file(
+        &self,
+        title: impl Into<String>,
+        default_name: impl Into<String>,
+        filters: Vec<(String, String)>,
+        on_pick: impl FnOnce(Option<std::path::PathBuf>) -> M + Send + 'static,
+    ) -> std::io::Result<()> {
+        let hwnd = self.hwnd;
+        let title = title.into();
+        let default_name = default_name.into();
+        self.spawn(move || {
+            let borrowed: Vec<(&str, &str)> = filters
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            on_pick(crate::file_dialog::save_file(
+                hwnd,
+                &title,
+                &default_name,
+                &borrowed,
+            ))
+        })
+    }
+
+    /// Open a native Windows folder-picker dialog on a worker thread (`file-dialog` feature).
+    #[cfg(feature = "file-dialog")]
+    pub fn pick_folder(
+        &self,
+        title: impl Into<String>,
+        on_pick: impl FnOnce(Option<std::path::PathBuf>) -> M + Send + 'static,
+    ) -> std::io::Result<()> {
+        let hwnd = self.hwnd;
+        let title = title.into();
+        self.spawn(move || on_pick(crate::file_dialog::pick_folder(hwnd, &title)))
     }
 
     /// Run a self-contained future on a background thread. No async I/O

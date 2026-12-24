@@ -4,6 +4,9 @@ pub use crate::ui::{
     TextFilter, View,
 };
 // Avoid the built-in std::column! when importing this module with a glob.
+#[cfg(feature = "backdrop")]
+pub use crate::frame::Backdrop;
 pub use crate::{
-    column as col, row, App, BoxedApp, Context, Dialog, Motion, ThemeMode, ViewContext,
+    column as col, row, App, BoxedApp, Context, Dialog, Modifiers, Motion, MouseButton, ThemeMode,
+    ThemeTokens, ViewContext,
 };

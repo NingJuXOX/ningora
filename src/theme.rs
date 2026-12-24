@@ -70,6 +70,74 @@ impl Palette {
     }
 }
 
+/// Customizable typography and surface palette overrides for an application.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeTokens {
+    pub font_family: String,
+    pub title_size: f32,
+    pub body_size: f32,
+    pub caption_size: f32,
+    pub mono_size: f32,
+    pub dark_palette: Option<Palette>,
+    pub light_palette: Option<Palette>,
+}
+
+impl Default for ThemeTokens {
+    fn default() -> Self {
+        Self {
+            font_family: "Microsoft YaHei UI".to_owned(),
+            title_size: 22.0,
+            body_size: 14.0,
+            caption_size: 12.0,
+            mono_size: 16.0,
+            dark_palette: None,
+            light_palette: None,
+        }
+    }
+}
+
+impl ThemeTokens {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        self.font_family = family.into();
+        self
+    }
+    pub fn title_size(mut self, size: f32) -> Self {
+        if size.is_finite() && size > 0.0 {
+            self.title_size = size;
+        }
+        self
+    }
+    pub fn body_size(mut self, size: f32) -> Self {
+        if size.is_finite() && size > 0.0 {
+            self.body_size = size;
+        }
+        self
+    }
+    pub fn caption_size(mut self, size: f32) -> Self {
+        if size.is_finite() && size > 0.0 {
+            self.caption_size = size;
+        }
+        self
+    }
+    pub fn mono_size(mut self, size: f32) -> Self {
+        if size.is_finite() && size > 0.0 {
+            self.mono_size = size;
+        }
+        self
+    }
+    pub fn dark_palette(mut self, palette: Palette) -> Self {
+        self.dark_palette = Some(palette);
+        self
+    }
+    pub fn light_palette(mut self, palette: Palette) -> Self {
+        self.light_palette = Some(palette);
+        self
+    }
+}
+
 /// Theme goal. The painted palette is read back from AnimationManager.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -161,6 +229,17 @@ impl Theme {
     }
 
     pub fn palette(&self, anim: &AnimationManager) -> Palette {
+        self.palette_with(anim, None, None)
+    }
+
+    /// Resolve the animated palette with optional custom dark/light overrides.
+    /// Windows High Contrast always takes precedence.
+    pub fn palette_with(
+        &self,
+        anim: &AnimationManager,
+        dark_custom: Option<Palette>,
+        light_custom: Option<Palette>,
+    ) -> Palette {
         if let Some(contrast) = self.high_contrast {
             return contrast;
         }
@@ -176,7 +255,9 @@ impl Theme {
                 .round()
                 .clamp(0.0, 255.0) as u8,
         ];
-        blend(t, accent)
+        let dark = dark_custom.unwrap_or_else(|| dark_palette(accent));
+        let light = light_custom.unwrap_or_else(|| light_palette(accent));
+        blend_palettes(dark, light, t)
     }
 }
 
@@ -325,8 +406,10 @@ pub fn light_palette(accent: [u8; 3]) -> Palette {
 }
 
 pub fn blend(t: f32, accent: [u8; 3]) -> Palette {
-    let dark = dark_palette(accent);
-    let light = light_palette(accent);
+    blend_palettes(dark_palette(accent), light_palette(accent), t)
+}
+
+fn blend_palettes(dark: Palette, light: Palette, t: f32) -> Palette {
     if t <= 0.0 {
         return dark;
     }
@@ -344,7 +427,7 @@ pub fn blend(t: f32, accent: [u8; 3]) -> Palette {
         text: mix(dark.text, light.text, t),
         muted: mix(dark.muted, light.muted, t),
         line: mix(dark.line, light.line, t),
-        accent,
+        accent: mix(dark.accent, light.accent, t),
         accent_ink: mix(dark.accent_ink, light.accent_ink, t),
         warn: mix(dark.warn, light.warn, t),
         bad: mix(dark.bad, light.bad, t),
@@ -490,5 +573,44 @@ mod tests {
         assert_eq!(level_color(&palette, Some(80), false), palette.accent);
         assert_eq!(level_color(&palette, Some(10), true), palette.charge);
         assert_eq!(level_color(&palette, None, false), palette.line);
+    }
+
+    #[test]
+    fn theme_tokens_override_palettes_while_high_contrast_wins() {
+        let mut custom_dark = dark_palette([10, 20, 30]);
+        custom_dark.bg = [5, 5, 5];
+        let mut custom_light = light_palette([200, 100, 50]);
+        custom_light.bg = [250, 250, 250];
+        let tokens = ThemeTokens::new()
+            .font_family("Segoe UI")
+            .body_size(15.0)
+            .dark_palette(custom_dark)
+            .light_palette(custom_light);
+        assert_eq!(tokens.font_family, "Segoe UI");
+        assert_eq!(tokens.body_size, 15.0);
+        let mut theme = Theme::new(false);
+        theme.set_system_contrast(None);
+        let mut anim = AnimationManager::new();
+        theme.snap(&mut anim);
+        assert_eq!(
+            theme
+                .palette_with(&anim, tokens.dark_palette, tokens.light_palette)
+                .bg,
+            [5, 5, 5]
+        );
+        theme.system_light = true;
+        theme.snap(&mut anim);
+        assert_eq!(
+            theme
+                .palette_with(&anim, tokens.dark_palette, tokens.light_palette)
+                .bg,
+            [250, 250, 250]
+        );
+        let contrast = contrast_palette([0, 0, 0], [255, 255, 255], [0, 255, 0], [0, 0, 0]);
+        theme.set_system_contrast(Some(contrast));
+        assert_eq!(
+            theme.palette_with(&anim, tokens.dark_palette, tokens.light_palette),
+            contrast
+        );
     }
 }

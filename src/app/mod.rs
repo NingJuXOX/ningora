@@ -9,8 +9,11 @@ pub use context::{Context, Dialog};
 pub use motion::ViewContext;
 pub use scene::testing;
 
+use crate::interact::Modifiers;
 use crate::ui::{Size2, View};
-use crate::{frame, ThemeMode, ACCENTS};
+use crate::{frame, ThemeMode, ThemeTokens, ACCENTS};
+use std::any::Any;
+use std::path::PathBuf;
 
 /// A state value, a view function and a message handler on the UI thread.
 /// Configure the view before the handler so its message type is inferred.
@@ -39,13 +42,21 @@ type Update<S, M> = Box<dyn FnMut(&mut S, M, &mut Context<M>)>;
 /// A named return type for a shared application factory. See [`App::boxed`].
 pub type BoxedApp<S, M> = App<S, Build<S, M>, Update<S, M>>;
 
+pub(super) type KeyHandler<M> = Box<dyn Fn(u16, Modifiers) -> Option<M>>;
+pub(super) type DropHandler<M> = Box<dyn Fn(Vec<PathBuf>) -> Option<M>>;
+
 struct Options {
     title: String,
     size: (u32, u32),
     min_size: (u32, u32),
     mode: ThemeMode,
     accent: [u8; 3],
+    tokens: ThemeTokens,
+    #[cfg(feature = "backdrop")]
+    backdrop: frame::Backdrop,
     debug: bool,
+    on_key: Option<Box<dyn Any>>,
+    on_drop_files: Option<Box<dyn Any>>,
 }
 
 impl<S> App<S> {
@@ -58,7 +69,12 @@ impl<S> App<S> {
                 min_size: (240, 160),
                 mode: ThemeMode::System,
                 accent: ACCENTS[0].0,
+                tokens: ThemeTokens::default(),
+                #[cfg(feature = "backdrop")]
+                backdrop: frame::Backdrop::None,
                 debug: false,
+                on_key: None,
+                on_drop_files: None,
             },
             state,
             view: (),
@@ -145,6 +161,39 @@ impl<S, V, U> App<S, V, U> {
         self.options.accent = color;
         self
     }
+
+    /// Customize typography and optional dark/light palette overrides.
+    pub fn tokens(mut self, tokens: ThemeTokens) -> Self {
+        self.options.tokens = tokens;
+        self
+    }
+
+    /// Select an optional Windows 11 DWM backdrop material (`backdrop` feature).
+    #[cfg(feature = "backdrop")]
+    pub fn backdrop(mut self, backdrop: frame::Backdrop) -> Self {
+        self.options.backdrop = backdrop;
+        self
+    }
+
+    /// Register a global keyboard shortcut handler invoked for unhandled keys.
+    pub fn on_key<M: 'static>(
+        mut self,
+        handler: impl Fn(u16, Modifiers) -> Option<M> + 'static,
+    ) -> Self {
+        let boxed: KeyHandler<M> = Box::new(handler);
+        self.options.on_key = Some(Box::new(boxed));
+        self
+    }
+
+    /// Enable OS file drag-and-drop and emit a message with dropped paths.
+    pub fn on_drop_files<M: 'static>(
+        mut self,
+        handler: impl Fn(Vec<PathBuf>) -> Option<M> + 'static,
+    ) -> Self {
+        let boxed: DropHandler<M> = Box::new(handler);
+        self.options.on_drop_files = Some(Box::new(boxed));
+        self
+    }
 }
 
 impl<S, M, V, U> App<S, V, U>
@@ -156,7 +205,13 @@ where
 {
     /// Open one window and run the calling thread's message loop until close.
     pub fn run(self) -> crate::Result<()> {
-        frame::run_scene(Box::new(scene::AppScene::new(self)))
+        frame::run_scene(self.into_scene())
+    }
+
+    /// Convert this application into a [`frame::Scene`] suitable for
+    /// [`Context::open_window`] or [`frame::open_scene`].
+    pub fn into_scene(self) -> Box<dyn frame::Scene> {
+        Box::new(scene::AppScene::new(self))
     }
 
     /// Drive the same view and update callbacks without creating a window.

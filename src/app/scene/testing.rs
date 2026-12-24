@@ -248,6 +248,35 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
     pub fn scroll_area_offset(&self, key: &str) -> Option<f32> {
         self.scene.ui.scroll_area_offset(key)
     }
+    /// Titles of windows requested via `Context::open_window`.
+    pub fn opened_windows(&self) -> &[String] {
+        &self.scene.opened_window_titles
+    }
+    /// Deliver a key press with full modifier flags (including Alt/Win).
+    pub fn press_key(&mut self, vk: u16, modifiers: crate::interact::Modifiers) -> bool {
+        self.apply(|scene| scene.key_input(vk, modifiers))
+    }
+    /// Right-click the center of a keyed view to trigger `on_context_menu`.
+    pub fn right_click(&mut self, key: &str) -> Result<()> {
+        let rect = self.node(key)?.bounds;
+        let (x, y) = rect.center();
+        self.apply(|scene| scene.mouse_down(crate::interact::MouseButton::Right, x, y));
+        Ok(())
+    }
+    /// Double-click the center of a keyed view to trigger `on_double_click`.
+    pub fn double_click(&mut self, key: &str) -> Result<()> {
+        let rect = self.node(key)?.bounds;
+        let (x, y) = rect.center();
+        self.apply(|scene| scene.double_click(crate::interact::MouseButton::Left, x, y));
+        Ok(())
+    }
+    /// Simulate dropping files onto the window.
+    pub fn drop_files(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+        let paths: Vec<_> = paths.into_iter().collect();
+        self.apply(|scene| {
+            let _handled = scene.files_dropped(paths);
+        });
+    }
     pub fn press(&mut self, key: Key) -> bool {
         self.apply(|scene| {
             if key == Key::Space && scene.inline_ime() {

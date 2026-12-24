@@ -106,6 +106,8 @@ impl<M> Ui<M> {
         self.focus_order.clear();
         self.accessibility.clear();
         self.tooltips.clear();
+        self.context_menus.clear();
+        self.double_clicks.clear();
         self.scroll_area_order.clear();
         self.scroll_area_keys.clear();
         self.control_scroll_parent.clear();
@@ -449,6 +451,20 @@ impl<M> Ui<M> {
         }
 
         if matches!(view.kind, NodeKind::ScrollArea) {
+            let disabled = parent_disabled || view.disabled;
+            if !disabled {
+                let visible = self
+                    .hit_clip
+                    .map_or(Some(rect), |clip| intersect(rect, clip));
+                if let Some(visible) = visible {
+                    if let Some(msg) = &view.context_menu {
+                        self.context_menus.push((id, visible, msg.clone()));
+                    }
+                    if let Some(msg) = &view.double_click {
+                        self.double_clicks.push((id, visible, msg.clone()));
+                    }
+                }
+            }
             let parent_id = a11y_parent.or(if parent == ROOT_SEED {
                 None
             } else {
@@ -514,6 +530,20 @@ impl<M> Ui<M> {
             render_row,
         } = &view.kind
         {
+            let disabled = parent_disabled || view.disabled;
+            if !disabled {
+                let visible = self
+                    .hit_clip
+                    .map_or(Some(rect), |clip| intersect(rect, clip));
+                if let Some(visible) = visible {
+                    if let Some(msg) = &view.context_menu {
+                        self.context_menus.push((id, visible, msg.clone()));
+                    }
+                    if let Some(msg) = &view.double_click {
+                        self.double_clicks.push((id, visible, msg.clone()));
+                    }
+                }
+            }
             let parent_id = a11y_parent.or(if parent == ROOT_SEED {
                 None
             } else {
@@ -765,6 +795,19 @@ impl<M> Ui<M> {
                 // Tab order includes controls outside the viewport. The full
                 // rectangle lets keyboard navigation bring them into view.
                 self.focus_order.push(id);
+            }
+        }
+        if !disabled {
+            let visible = self
+                .hit_clip
+                .map_or(Some(rect), |clip| intersect(rect, clip));
+            if let Some(visible) = visible {
+                if let Some(msg) = &view.context_menu {
+                    self.context_menus.push((id, visible, msg.clone()));
+                }
+                if let Some(msg) = &view.double_click {
+                    self.double_clicks.push((id, visible, msg.clone()));
+                }
             }
         }
         let parent_id = a11y_parent.or(if parent == ROOT_SEED {

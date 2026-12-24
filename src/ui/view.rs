@@ -231,6 +231,8 @@ pub struct View<M> {
     pub(crate) accessible_description: Option<String>,
     pub(crate) accessible_selected: Option<bool>,
     pub(crate) tooltip: Option<String>,
+    pub(crate) context_menu: Option<Rc<M>>,
+    pub(crate) double_click: Option<Rc<M>>,
     pub(crate) children: Vec<View<M>>,
 }
 
@@ -248,6 +250,8 @@ impl<M> View<M> {
             accessible_description: None,
             accessible_selected: None,
             tooltip: None,
+            context_menu: None,
+            double_click: None,
             children: Vec::new(),
         }
     }
@@ -647,6 +651,32 @@ impl<M> View<M> {
             }
         }
         self.tooltip = Some(text);
+        self
+    }
+
+    /// Emit `message` on right-click inside this view's visible bounds.
+    pub fn on_context_menu(mut self, message: M) -> Self {
+        let msg = Rc::new(message);
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.context_menu = Some(msg);
+                return self;
+            }
+        }
+        self.context_menu = Some(msg);
+        self
+    }
+
+    /// Emit `message` on left double-click inside this view's visible bounds.
+    pub fn on_double_click(mut self, message: M) -> Self {
+        let msg = Rc::new(message);
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.double_click = Some(msg);
+                return self;
+            }
+        }
+        self.double_click = Some(msg);
         self
     }
 

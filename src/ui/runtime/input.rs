@@ -108,6 +108,52 @@ impl<M> Ui<M> {
         self.set_hover(None);
     }
 
+    /// Emit the top-most `on_context_menu` handler covering `(x, y)`.
+    pub fn right_click(&mut self, x: f32, y: f32) -> bool
+    where
+        M: Clone,
+    {
+        self.pointer = (x, y);
+        let found = self
+            .context_menus
+            .iter()
+            .rev()
+            .find(|(_, rect, _)| rect.contains(x, y))
+            .map(|(id, _, msg)| (*id, msg.clone()));
+        if let Some((id, msg)) = found {
+            self.events.push(UiEvent {
+                id,
+                key: self.controls.get(&id).and_then(|c| c.key.clone()),
+                message: (*msg).clone(),
+            });
+            return true;
+        }
+        false
+    }
+
+    /// Emit the top-most `on_double_click` handler covering `(x, y)`.
+    pub fn double_click(&mut self, x: f32, y: f32) -> bool
+    where
+        M: Clone,
+    {
+        self.pointer = (x, y);
+        let found = self
+            .double_clicks
+            .iter()
+            .rev()
+            .find(|(_, rect, _)| rect.contains(x, y))
+            .map(|(id, _, msg)| (*id, msg.clone()));
+        if let Some((id, msg)) = found {
+            self.events.push(UiEvent {
+                id,
+                key: self.controls.get(&id).and_then(|c| c.key.clone()),
+                message: (*msg).clone(),
+            });
+            return true;
+        }
+        false
+    }
+
     fn emit_slider_position(&mut self, hit: HitTarget, x: f32, force: bool) {
         let value = widgets::slider_value_at(hit.rect, x);
         if !force

@@ -2,14 +2,16 @@ use super::{
     context::Command,
     motion::Tracks,
     overlay::{Choice, Modal, Toast},
-    App, Context, ViewContext,
+    App, Context, DropHandler, KeyHandler, ViewContext,
 };
 use crate::frame::Scene;
 use crate::geom::Rect;
+use crate::interact::{Modifiers, MouseButton};
 use crate::paint::{self, Fonts};
-use crate::theme::Palette;
+use crate::theme::{Palette, ThemeTokens};
 use crate::ui::{AccessibilityAction, AccessibilityNode, Dimension, Size2, Ui, View};
 use crate::{AnimationManager, Theme};
+use std::path::PathBuf;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 
@@ -29,6 +31,10 @@ pub(super) struct AppScene<S, M, V, U> {
     toast: Option<Toast>,
     dpi: u32,
     inspector: bool,
+    on_key: Option<KeyHandler<M>>,
+    on_drop_files: Option<DropHandler<M>>,
+    pending_windows: Vec<Box<dyn Scene>>,
+    opened_window_titles: Vec<String>,
 }
 
 #[derive(Default)]
@@ -41,11 +47,23 @@ struct WindowChanges {
 
 impl<S, M, V, U> AppScene<S, M, V, U>
 where
-    M: Clone,
+    M: Clone + 'static,
     V: Fn(&S, &mut ViewContext<'_>) -> View<M>,
     U: FnMut(&mut S, M, &mut Context<M>),
 {
-    pub(super) fn new(app: App<S, V, U>) -> Self {
+    pub(super) fn new(mut app: App<S, V, U>) -> Self {
+        let on_key = app
+            .options
+            .on_key
+            .take()
+            .and_then(|any| any.downcast::<KeyHandler<M>>().ok())
+            .map(|b| *b);
+        let on_drop_files = app
+            .options
+            .on_drop_files
+            .take()
+            .and_then(|any| any.downcast::<DropHandler<M>>().ok())
+            .map(|b| *b);
         // run_scene supplies both system preferences before attach.
         let theme = Theme {
             mode: app.options.mode,
@@ -65,6 +83,10 @@ where
             tracks: Tracks::default(),
             modal: None,
             toast: None,
+            on_key,
+            on_drop_files,
+            pending_windows: Vec::new(),
+            opened_window_titles: Vec::new(),
         }
     }
 
@@ -112,6 +134,10 @@ where
                     self.ui.cancel_pointer();
                     self.ui.ime_preedit("", 0);
                     self.modal = Some(Modal::new(dialog));
+                }
+                Command::OpenWindow(scene) => {
+                    self.opened_window_titles.push(scene.title().to_owned());
+                    self.pending_windows.push(scene);
                 }
             }
         }
@@ -227,7 +253,7 @@ where
 
 impl<S, M, V, U> Scene for AppScene<S, M, V, U>
 where
-    M: Clone,
+    M: Clone + 'static,
     V: Fn(&S, &mut ViewContext<'_>) -> View<M>,
     U: FnMut(&mut S, M, &mut Context<M>),
 {
@@ -250,7 +276,11 @@ where
         self.theme.snap(&mut self.animation);
     }
     fn needs_flush(&self) -> bool {
-        self.window.title || self.window.close || self.window.minimize || self.window.redraw
+        self.window.title
+            || self.window.close
+            || self.window.minimize
+            || self.window.redraw
+            || !self.pending_windows.is_empty()
     }
     fn flush(&mut self) {
         let changes = std::mem::take(&mut self.window);
@@ -260,6 +290,12 @@ where
             changes.minimize,
             changes.close,
         );
+        let windows = std::mem::take(&mut self.pending_windows);
+        if self.ctx.hwnd != 0 {
+            for scene in windows {
+                let _opened = crate::frame::open_scene(scene);
+            }
+        }
     }
     fn idle(&mut self) -> bool {
         let changed = self.receive();
@@ -283,8 +319,21 @@ where
             self.theme.snap(&mut self.animation);
         }
     }
+    fn theme_tokens(&self) -> Option<&ThemeTokens> {
+        Some(&self.app.options.tokens)
+    }
+    #[cfg(feature = "backdrop")]
+    fn backdrop(&self) -> crate::frame::Backdrop {
+        self.app.options.backdrop
+    }
     fn dark_caption(&self) -> bool {
-        self.theme.palette(&self.animation).dark
+        self.theme
+            .palette_with(
+                &self.animation,
+                self.app.options.tokens.dark_palette,
+                self.app.options.tokens.light_palette,
+            )
+            .dark
     }
     fn frame(&mut self, dt: f32) -> bool {
         self.advance(Instant::now(), dt)
@@ -425,9 +474,60 @@ where
         let handled = self.ui.accessibility_action(node, action.clone());
         self.dispatch(handled)
     }
+    fn mouse_down(&mut self, button: MouseButton, x: f32, y: f32) -> bool {
+        if self.modal().is_some() {
+            return matches!(button, MouseButton::Left) && self.pointer_down(x, y);
+        }
+        match button {
+            MouseButton::Left => self.pointer_down(x, y),
+            MouseButton::Right => {
+                let handled = self.ui.right_click(x, y);
+                self.dispatch(handled)
+            }
+            MouseButton::Middle => false,
+        }
+    }
+    fn double_click(&mut self, button: MouseButton, x: f32, y: f32) -> bool {
+        if self.modal().is_some() || !matches!(button, MouseButton::Left) {
+            return false;
+        }
+        let handled = self.ui.double_click(x, y);
+        self.dispatch(handled)
+    }
+    fn key_input(&mut self, vk: u16, modifiers: Modifiers) -> bool {
+        if self.key_with_modifiers(vk, modifiers.shift, modifiers.ctrl) {
+            return true;
+        }
+        if self.modal().is_none() {
+            if let Some(handler) = &self.on_key {
+                if let Some(msg) = handler(vk, modifiers) {
+                    self.update(msg);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn accepts_file_drop(&self) -> bool {
+        self.on_drop_files.is_some()
+    }
+    fn files_dropped(&mut self, paths: Vec<PathBuf>) -> bool {
+        let Some(handler) = &self.on_drop_files else {
+            return false;
+        };
+        if let Some(msg) = handler(paths) {
+            self.update(msg);
+            return true;
+        }
+        false
+    }
     fn paint(&mut self, target: &ID2D1HwndRenderTarget, fonts: &Fonts, w: f32, h: f32) {
         let start = self.inspector.then(Instant::now);
-        let palette = self.theme.palette(&self.animation);
+        let palette = self.theme.palette_with(
+            &self.animation,
+            self.app.options.tokens.dark_palette,
+            self.app.options.tokens.light_palette,
+        );
         paint::clear(target, palette.bg);
         let viewport = Size2::new(w, h);
         let view = self.page(viewport);

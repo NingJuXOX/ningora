@@ -284,6 +284,8 @@ pub struct Ui<M> {
     pub(super) text_caret: Option<Rect>,
     pub(super) preedit: Option<(NodeId, String, usize)>,
     pub(super) tooltips: HashMap<NodeId, (String, Rect)>,
+    pub(super) context_menus: Vec<(NodeId, Rect, Rc<M>)>,
+    pub(super) double_clicks: Vec<(NodeId, Rect, Rc<M>)>,
     pub(super) tooltip_target: Option<NodeId>,
     pub(super) tooltip_active: Option<(String, Rect)>,
     pub(super) popover: Option<ActivePopover<M>>,
@@ -330,6 +332,8 @@ impl<M> Ui<M> {
             text_caret: None,
             preedit: None,
             tooltips: HashMap::new(),
+            context_menus: Vec::new(),
+            double_clicks: Vec::new(),
             tooltip_target: None,
             tooltip_active: None,
             popover: None,
@@ -586,6 +590,12 @@ impl<M> Ui<M> {
         }
         for (_, anchor) in self.tooltips.values_mut() {
             anchor.y += shift;
+        }
+        for (_, r, _) in &mut self.context_menus {
+            r.y += shift;
+        }
+        for (_, r, _) in &mut self.double_clicks {
+            r.y += shift;
         }
         if let Some((_, anchor)) = self.tooltip_active.as_mut() {
             anchor.y += shift;
