@@ -11,12 +11,12 @@ use crate::geom::{ink_on, luma, mix};
 
 /// Settings-page swatches, plus three more so a custom accent is obvious in the gallery.
 pub const ACCENTS: [([u8; 3], &str); 6] = [
-    ([0x2f, 0x9e, 0x5b], "绿"),
-    ([0x3b, 0x82, 0xf6], "蓝"),
-    ([0xe6, 0xa1, 0x5c], "琥珀"),
-    ([0x8b, 0x5c, 0xf6], "紫"),
-    ([0x14, 0xb8, 0xa6], "青"),
-    ([0xe1, 0x1d, 0x48], "红"),
+    ([0x2f, 0x9e, 0x5b], "Green"),
+    ([0x3b, 0x82, 0xf6], "Blue"),
+    ([0xe6, 0xa1, 0x5c], "Amber"),
+    ([0x8b, 0x5c, 0xf6], "Purple"),
+    ([0x14, 0xb8, 0xa6], "Teal"),
+    ([0xe1, 0x1d, 0x48], "Red"),
 ];
 
 pub const CONTROL_RADIUS: f32 = 9.0;
@@ -33,9 +33,9 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "跟随系统",
-            Self::Light => "浅色",
-            Self::Dark => "深色",
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
         }
     }
 }

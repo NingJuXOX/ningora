@@ -1,10 +1,14 @@
-//! Media widgets: batteries, device glyphs, badges and cards.
+//! Media widgets: badges, cards, and (with `device-widgets`) battery/device widgets.
+#[cfg(feature = "device-widgets")]
 use super::controls::{frame, press_mix};
 use super::Paint;
 use crate::geom::{mix, Rect};
+#[cfg(feature = "device-widgets")]
 use crate::interact::{Glyph, HotKind, LinkState, StatusKind, Visual};
 use crate::paint;
-use crate::theme::{level_color, CARD_RADIUS, CONTROL_RADIUS};
+#[cfg(feature = "device-widgets")]
+use crate::theme::{level_color, CONTROL_RADIUS};
+use crate::theme::{CARD_RADIUS, PILL_RADIUS};
 
 /// Read-only progress. Indeterminate indicators share the visible page's clock.
 pub(crate) fn progress_indicator(
@@ -48,6 +52,25 @@ pub(crate) fn progress_indicator(
     }
 }
 
+/// Fluent pill badge with a tinted background, subtle border and high-contrast label.
+pub fn badge(paint: &mut Paint<'_>, rect: Rect, label: &str, color: [u8; 3]) {
+    let palette = paint.palette;
+    let fill = mix(palette.card, color, if palette.dark { 0.20 } else { 0.14 });
+    let border = mix(palette.line, color, 0.35);
+    let radius = PILL_RADIUS.min(rect.h * 0.5);
+    paint::fill(paint.target, rect, radius, fill, 1.0);
+    paint::stroke(paint.target, rect, radius, border, 1.0, 1.0);
+    paint::text(
+        paint.target,
+        &paint.fonts.caption_center,
+        label,
+        rect,
+        palette.tinted_text(color),
+        1.0,
+    );
+}
+
+#[cfg(feature = "device-widgets")]
 pub fn battery_indicator(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
     let body = Rect::new(rect.x + 4.0, rect.y + rect.h * 0.5 - 10.0, 36.0, 20.0);
     let nub = Rect::new(body.right() + 1.0, body.y + 6.0, 3.0, 8.0);
@@ -85,6 +108,7 @@ pub fn battery_indicator(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>,
     );
 }
 
+#[cfg(feature = "device-widgets")]
 /// Vertical battery with the percent label inside the body.
 pub fn battery_vertical(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
     let body_w = 52.0;
@@ -152,6 +176,7 @@ pub fn battery_vertical(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, 
     }
 }
 
+#[cfg(feature = "device-widgets")]
 pub fn battery_progress(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, charging: bool) {
     let label_w = 44.0;
     let track = Rect::new(
@@ -194,6 +219,7 @@ pub fn battery_progress(paint: &mut Paint<'_>, rect: Rect, percent: Option<u8>, 
     }
 }
 
+#[cfg(feature = "device-widgets")]
 pub fn device_icon(paint: &mut Paint<'_>, rect: Rect, kind: Glyph, selected: bool) {
     let well = mix(
         paint.palette.card,
@@ -224,6 +250,7 @@ pub fn device_icon(paint: &mut Paint<'_>, rect: Rect, kind: Glyph, selected: boo
     }
 }
 
+#[cfg(feature = "device-widgets")]
 pub fn status_badge(paint: &mut Paint<'_>, rect: Rect, status: StatusKind) {
     let color = match status {
         StatusKind::Online => paint.palette.accent,
@@ -266,6 +293,7 @@ pub fn status_badge(paint: &mut Paint<'_>, rect: Rect, status: StatusKind) {
     );
 }
 
+#[cfg(feature = "device-widgets")]
 pub fn connection_status(paint: &mut Paint<'_>, rect: Rect, state: LinkState, pulse: f32) {
     let color = match state {
         LinkState::Connected => paint.palette.charge,
@@ -308,6 +336,7 @@ pub fn connection_status(paint: &mut Paint<'_>, rect: Rect, state: LinkState, pu
     );
 }
 
+#[cfg(feature = "device-widgets")]
 pub struct DeviceSample<'a> {
     pub name: &'a str,
     pub kind: Glyph,
@@ -317,6 +346,7 @@ pub struct DeviceSample<'a> {
     pub selected: bool,
 }
 
+#[cfg(feature = "device-widgets")]
 pub fn device_card(
     paint: &mut Paint<'_>,
     rect: Rect,

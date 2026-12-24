@@ -22,8 +22,8 @@ impl<M> Dialog<M> {
         Self {
             title: title.into(),
             description: String::new(),
-            confirm: ("确定".into(), None),
-            cancel: ("取消".into(), None),
+            confirm: ("OK".into(), None),
+            cancel: ("Cancel".into(), None),
             danger: false,
         }
     }
@@ -37,6 +37,11 @@ impl<M> Dialog<M> {
     }
     pub fn cancel(mut self, label: impl Into<String>, message: M) -> Self {
         self.cancel = (label.into(), Some(message));
+        self
+    }
+    /// Override the Cancel button label without attaching a message.
+    pub fn cancel_label(mut self, label: impl Into<String>) -> Self {
+        self.cancel.0 = label.into();
         self
     }
     /// Use danger styling and give Cancel initial focus.

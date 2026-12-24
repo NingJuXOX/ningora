@@ -254,3 +254,222 @@ fn real_worker_results_and_bounded_wait_for_continuous_motion() -> ningora::Resu
     assert!(app.close_requested());
     Ok(())
 }
+
+#[test]
+fn tooltip_arms_reveals_and_hides_on_leave_or_click() -> ningora::Result<()> {
+    let mut app = TestApp::new(
+        0,
+        |_| View::button("Save", 1).key("save").tooltip("Write changes"),
+        |n, step| *n += step,
+    );
+    assert_eq!(app.tooltip(), None);
+    app.hover("save")?;
+    assert_eq!(app.tooltip(), None);
+    app.advance(Duration::from_millis(550))?;
+    assert_eq!(app.tooltip(), Some("Write changes"));
+    app.click("save")?;
+    assert_eq!(*app.state(), 1);
+    app.advance(Duration::from_millis(250))?;
+    assert_eq!(app.tooltip(), None);
+    Ok(())
+}
+
+#[cfg(feature = "dialog")]
+#[test]
+fn reactive_modal_edits_state_blocks_background_and_restores_focus() -> ningora::Result<()> {
+    #[derive(Clone)]
+    enum Msg {
+        Open,
+        Close,
+        Edit(String),
+        Bg,
+    }
+    #[derive(Default)]
+    struct State {
+        open: bool,
+        name: String,
+        bg_clicks: usize,
+    }
+    let mut app = TestApp::new(
+        State::default(),
+        |s| {
+            col![
+                View::button("Open modal", Msg::Open).key("open"),
+                View::button("Background", Msg::Bg).key("bg"),
+                View::space(400.0),
+            ]
+            .padding(16.0)
+            .with_modal(
+                s.open,
+                Msg::Close,
+                col![
+                    View::title("Rename"),
+                    View::text_input(&s.name, "Name", Msg::Edit).key("modal-input"),
+                    View::primary_button("Done", Msg::Close).key("done"),
+                ]
+                .padding(20.0)
+                .gap(12.0),
+            )
+        },
+        |s, msg| match msg {
+            Msg::Open => s.open = true,
+            Msg::Close => s.open = false,
+            Msg::Edit(text) => s.name = text,
+            Msg::Bg => s.bg_clicks += 1,
+        },
+    );
+    app.focus("open")?;
+    app.click("open")?;
+    assert_eq!(app.nodes()[0].role, AccessibilityRole::Dialog);
+    assert!(app.node("bg").is_err());
+    assert!(app.click("bg").is_err());
+    // Wheel input is trapped while modal is open.
+    app.wheel(-120);
+    assert_eq!(app.scroll_offset(), 0.0);
+    // Live input updates state inside the modal.
+    app.type_text("modal-input", "Ningora")?;
+    assert_eq!(app.state().name, "Ningora");
+    // Backdrop click emits dismiss.
+    app.click_at(4.0, 4.0);
+    assert!(!app.state().open);
+    assert_eq!(app.state().bg_clicks, 0);
+    assert_eq!(app.focused(), Some("open"));
+    // Re-open and close with Escape.
+    app.click("open")?;
+    assert!(app.press(Key::Escape));
+    assert!(!app.state().open);
+    assert_eq!(app.focused(), Some("open"));
+    Ok(())
+}
+
+#[test]
+fn scroll_area_scrolls_locally_bubbles_at_edge_and_reveals_focus() -> ningora::Result<()> {
+    let mut app = App::new("ScrollArea", 0usize)
+        .size(300, 180)
+        .view(|_| {
+            col![
+                View::scroll_area(
+                    col![
+                        View::button("Item 0", 0).key("item-0"),
+                        View::space(160.0),
+                        View::button("Item 1", 1).key("item-1"),
+                    ]
+                    .gap(8.0),
+                )
+                .height(100.0)
+                .key("list"),
+                View::space(200.0),
+                View::button("Outer", 2).key("outer"),
+            ]
+            .padding(10.0)
+            .gap(10.0)
+        })
+        .update(|last, v| *last = v)
+        .test();
+
+    // Offscreen item inside scroll area is clipped initially.
+    assert!(!app.node("item-1")?.visible);
+    // Scrolling inside the scroll area moves only the scroll area.
+    app.wheel_at(50.0, 50.0, -120);
+    let inner = app.scroll_area_offset("list").unwrap_or(0.0);
+    assert!(inner > 0.0, "inner was {inner}");
+    assert_eq!(app.scroll_offset(), 0.0);
+    // Keep scrolling until boundary, then wheel bubbles to outer page.
+    for _ in 0..8 {
+        app.wheel_at(50.0, 50.0, -120);
+    }
+    assert!(app.scroll_offset() > 0.0);
+    // Focus reveal brings item-0 back to the top inside the scroll area.
+    app.focus("item-0")?;
+    assert_eq!(app.scroll_area_offset("list"), Some(0.0));
+    Ok(())
+}
+
+#[test]
+fn virtual_list_only_builds_visible_rows_and_handles_scrolling_clicks() -> ningora::Result<()> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let built = Rc::new(Cell::new(0usize));
+    let counter = built.clone();
+    let mut app = App::new("Virtual", None::<usize>)
+        .size(320, 200)
+        .view(move |_| {
+            let counter = counter.clone();
+            col![View::virtual_list(10_000, 32.0, move |i| {
+                counter.set(counter.get() + 1);
+                View::button(format!("Row {i}"), Some(i))
+                    .key(format!("row-{i}"))
+                    .height(32.0)
+            })
+            .height(160.0)
+            .key("vlist")]
+            .padding(10.0)
+        })
+        .update(|picked, msg| {
+            if let Some(i) = msg {
+                *picked = Some(i);
+            }
+        })
+        .test();
+
+    // 10,000 items, viewport 160 / 32 = 5 rows + overscan -> far fewer than 100 built.
+    assert!(built.get() < 40, "built {} rows", built.get());
+    assert!(app.node("row-500").is_err());
+    app.click("row-1")?;
+    assert_eq!(*app.state(), Some(1));
+
+    // Scroll down 20 notches (960 DIP) to materialize row 30+.
+    for _ in 0..20 {
+        app.wheel_at(80.0, 80.0, -120);
+    }
+    let offset = app.scroll_area_offset("vlist").unwrap_or(0.0);
+    assert!(offset > 700.0, "offset was {offset}");
+    app.click("row-30")?;
+    assert_eq!(*app.state(), Some(30));
+    Ok(())
+}
+
+#[test]
+fn wrap_row_and_auto_grid_reflow_on_resize() -> ningora::Result<()> {
+    let mut app = App::new("Layout", ())
+        .size(500, 300)
+        .view(|_| {
+            col![
+                View::wrap_row()
+                    .gap(8.0)
+                    .row_gap(6.0)
+                    .child(
+                        View::badge("Tag A", BadgeTone::Accent)
+                            .width(100.0)
+                            .key("t0")
+                    )
+                    .child(
+                        View::badge("Tag B", BadgeTone::Success)
+                            .width(100.0)
+                            .key("t1")
+                    )
+                    .child(View::badge("Tag C", BadgeTone::Warn).width(100.0).key("t2")),
+                View::auto_grid(140.0)
+                    .gap(10.0)
+                    .row_gap(10.0)
+                    .child(View::card(View::text("One")).key("g0"))
+                    .child(View::card(View::text("Two")).key("g1"))
+                    .child(View::card(View::text("Three")).key("g2")),
+            ]
+            .padding(16.0)
+            .gap(16.0)
+        })
+        .update(|_, ()| {})
+        .test();
+
+    // Wide: all 3 wrap items on one row, all 3 grid cards on one row.
+    assert_eq!(app.node("t0")?.bounds.y, app.node("t2")?.bounds.y);
+    assert_eq!(app.node("g0")?.bounds.y, app.node("g2")?.bounds.y);
+
+    // Narrow: both wrap_row and auto_grid reflow onto multiple rows.
+    app.resize(240, 400);
+    assert!(app.node("t2")?.bounds.y > app.node("t0")?.bounds.y);
+    assert!(app.node("g2")?.bounds.y > app.node("g0")?.bounds.y);
+    Ok(())
+}

@@ -8,6 +8,11 @@ impl<M: Clone> Ui<M> {
             .accessibility
             .iter()
             .find(|n| n.id == id && n.role == Role::Option)?;
+        if let Some(pop) = &self.popover {
+            if option.parent == Some(pop.content_id) {
+                return Some(pop.anchor_id);
+            }
+        }
         self.accessibility
             .iter()
             .find(|n| {
@@ -31,7 +36,12 @@ impl<M: Clone> Ui<M> {
             return false;
         };
         let id = current.id;
-        let is_tab = current.role == Role::Tab;
+        let auto_activate = matches!(current.role, Role::Tab | Role::Radio);
+        let popover_content = self
+            .popover
+            .as_ref()
+            .filter(|pop| pop.anchor_id == id)
+            .map(|pop| pop.content_id);
         let target = match current.role {
             Role::Disclosure { expanded } => {
                 if vk == ESC && expanded || matches!(vk, UP | DOWN) && !expanded {
@@ -41,10 +51,11 @@ impl<M: Clone> Ui<M> {
                 if !matches!(vk, UP | DOWN) {
                     return false;
                 }
+                let option_parent = popover_content.or(current.parent);
                 let mut options = self
                     .accessibility
                     .iter()
-                    .filter(|n| n.parent == current.parent && n.enabled && n.role == Role::Option);
+                    .filter(|n| n.parent == option_parent && n.enabled && n.role == Role::Option);
                 options
                     .clone()
                     .find(|n| n.selected == Some(true))
@@ -66,7 +77,7 @@ impl<M: Clone> Ui<M> {
                 self.activate(header);
                 return true;
             }
-            Role::Tab | Role::Option if vk != ESC => {
+            Role::Tab | Role::Option | Role::Radio if vk != ESC => {
                 let siblings: Vec<_> = self
                     .accessibility
                     .iter()
@@ -91,7 +102,7 @@ impl<M: Clone> Ui<M> {
         };
         self.reveal_focus(target);
         self.set_focus(Some(target));
-        if is_tab && target != id {
+        if auto_activate && target != id {
             self.activate(target);
         }
         true

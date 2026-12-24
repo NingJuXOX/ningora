@@ -12,12 +12,14 @@ use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 mod controls;
 mod layout;
 mod media;
+#[cfg(feature = "device-widgets")]
 mod power;
 mod text;
 
 pub use controls::*;
 pub use layout::*;
 pub use media::*;
+#[cfg(feature = "device-widgets")]
 pub use power::*;
 pub use text::*;
 

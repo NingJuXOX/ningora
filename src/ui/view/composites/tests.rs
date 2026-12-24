@@ -213,3 +213,166 @@ fn progress_is_read_only_and_spinners_only_animate_inside_viewport() {
     assert!(!ui.wants_frames());
     assert!(!ui.key(9, false));
 }
+
+#[test]
+fn checkbox_mixed_and_radio_group_support_click_and_arrows() -> Result<(), &'static str> {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Check,
+        Pick(usize),
+    }
+
+    let view = col![
+        View::checkbox_mark(CheckMark::Mixed, "All items", Msg::Check).key("all"),
+        View::radio_group(0, [("Fast", Msg::Pick(0)), ("Balanced", Msg::Pick(1))]).key("mode"),
+    ]
+    .gap(8.0);
+    let mut ui = Ui::new();
+    prepare(&mut ui, &view, 320.0, 200.0);
+
+    let all = ui.accessibility_node("all").ok_or("all")?;
+    assert_eq!(all.role, Role::Checkbox { mixed: true });
+    assert_eq!(all.checked, Some(false));
+    let (ax, ay) = all.bounds.center();
+    ui.pointer_down(ax, ay);
+    ui.pointer_up(ax, ay);
+    assert_eq!(ui.take_events()[0].message, Msg::Check);
+
+    let radios: Vec<_> = ui
+        .accessibility()
+        .iter()
+        .filter(|n| n.role == Role::Radio)
+        .collect();
+    assert_eq!(radios.len(), 2);
+    assert_eq!(radios[0].selected, Some(true));
+    assert_eq!(radios[1].selected, Some(false));
+    let first_id = radios[0].id.raw();
+    assert!(ui.accessibility_action(first_id, Action::Focus));
+    assert!(ui.key(0x28, false)); // Down arrow cycles to Balanced and activates it
+    assert_eq!(ui.take_events()[0].message, Msg::Pick(1));
+    assert!(ui.key(0x26, false)); // Up arrow cycles back to Fast
+    assert_eq!(ui.take_events()[0].message, Msg::Pick(0));
+    Ok(())
+}
+
+#[test]
+fn badge_and_image_validate_and_measure_correctly() -> Result<(), &'static str> {
+    assert!(ImageData::from_rgba(0, 4, vec![]).is_none());
+    assert!(ImageData::from_rgba(2, 2, vec![0; 12]).is_none());
+    let data = ImageData::from_rgba(16, 10, vec![255; 16 * 10 * 4]).ok_or("valid 16x10 image")?;
+    assert_eq!((data.width(), data.height()), (16, 10));
+    let logo_data = ImageData::from_rgba(8, 8, vec![255; 8 * 8 * 4]).ok_or("valid 8x8 image")?;
+
+    let view: View<()> = col![
+        View::badge("Ready", BadgeTone::Success).key("badge"),
+        View::image(data),
+        View::image(logo_data)
+            .image_fit(ImageFit::Fill)
+            .accessible_name("Logo")
+            .key("logo"),
+    ];
+    let mut ui = Ui::new();
+    prepare(&mut ui, &view, 320.0, 200.0);
+    let badge = ui.accessibility_node("badge");
+    assert_eq!(badge.map(|n| n.role), Some(Role::Text));
+    assert_eq!(badge.map(|n| n.name.as_str()), Some("Ready"));
+    // Decorative image without key/accessible_name is omitted from accessibility.
+    assert_eq!(
+        ui.accessibility()
+            .iter()
+            .filter(|n| n.role == Role::Group)
+            .count(),
+        2 // root column + keyed "logo" image
+    );
+    let logo = ui.accessibility_node("logo");
+    assert_eq!(logo.map(|n| (n.bounds.w, n.bounds.h)), Some((320.0, 8.0)));
+    Ok(())
+}
+
+#[test]
+fn dropdown_floats_without_reflow_intercepts_clicks_flips_and_handles_keys(
+) -> Result<(), &'static str> {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Msg {
+        Toggle,
+        Select(usize),
+        Below,
+    }
+
+    let build = |open: bool| {
+        col![
+            View::dropdown(
+                0,
+                open,
+                Msg::Toggle,
+                [("Alpha", Msg::Select(0)), ("Beta", Msg::Select(1))]
+            )
+            .key("drop"),
+            View::button("Below", Msg::Below).key("below"),
+        ]
+        .gap(8.0)
+    };
+    let mut ui = Ui::new();
+    prepare(&mut ui, &build(false), 320.0, 240.0);
+    let below_closed = ui.accessibility_node("below").ok_or("below")?.bounds;
+    let trigger_id = ui.accessibility_node("drop").ok_or("drop")?.id;
+    assert!(ui.accessibility_action(trigger_id.raw(), Action::Focus));
+
+    // Open dropdown: sibling "below" MUST NOT move.
+    prepare(&mut ui, &build(true), 320.0, 240.0);
+    let below_open = ui.accessibility_node("below").ok_or("below")?.bounds;
+    assert_eq!(below_closed, below_open);
+
+    // Floating option overlaps "below" and intercepts the click.
+    let beta = ui
+        .accessibility()
+        .iter()
+        .find(|n| n.role == Role::Option && n.name == "Beta")
+        .ok_or("beta")?;
+    let (bx, by) = beta.bounds.center();
+    assert!(below_open.contains(bx, by) || by > below_open.y);
+    ui.pointer_down(bx, by);
+    ui.pointer_up(bx, by);
+    let events = ui.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message, Msg::Select(1));
+    assert_eq!(ui.focused(), Some(trigger_id));
+
+    // Clicking outside dismisses without clicking through to background.
+    prepare(&mut ui, &build(true), 320.0, 240.0);
+    ui.pointer_down(300.0, 220.0);
+    ui.pointer_up(300.0, 220.0);
+    let events = ui.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message, Msg::Toggle);
+
+    // Escape closes and restores focus to trigger.
+    prepare(&mut ui, &build(true), 320.0, 240.0);
+    assert!(ui.key(0x28, false)); // Down enters floating options
+    assert!(ui.key(0x1b, false)); // Esc dismisses and focuses trigger
+    assert_eq!(ui.take_events()[0].message, Msg::Toggle);
+    assert_eq!(ui.focused(), Some(trigger_id));
+
+    // Near the bottom edge, the floating menu flips above the anchor.
+    let bottom = col![
+        View::space(190.0),
+        View::dropdown(
+            0,
+            true,
+            Msg::Toggle,
+            [("Alpha", Msg::Select(0)), ("Beta", Msg::Select(1))]
+        )
+        .key("drop"),
+    ];
+    prepare(&mut ui, &bottom, 320.0, 240.0);
+    let trigger_y = ui.accessibility_node("drop").ok_or("drop")?.bounds.y;
+    let alpha_y = ui
+        .accessibility()
+        .iter()
+        .find(|n| n.role == Role::Option && n.name == "Alpha")
+        .ok_or("alpha")?
+        .bounds
+        .y;
+    assert!(alpha_y < trigger_y);
+    Ok(())
+}

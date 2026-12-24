@@ -108,6 +108,7 @@ impl Checklist {
                         Dialog::new("清除已完成的任务？")
                             .description(format!("将移除 {count} 项任务，清除后无法恢复。"))
                             .confirm("清除", Msg::Clear)
+                            .cancel_label("取消")
                             .danger(),
                     );
                 }

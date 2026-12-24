@@ -1,5 +1,7 @@
 //! Control widgets: buttons, switches, checks, sliders and their row composites.
-use super::text::{body_text, muted, setting_row};
+#[cfg(feature = "device-widgets")]
+use super::text::muted;
+use super::text::{body_text, setting_row};
 use super::Paint;
 use crate::geom::{mix, Rect};
 use crate::interact::{CheckMark, Glyph, HotKind, Role, Visual};
@@ -461,6 +463,82 @@ pub fn checkbox(
     paint.hit(id, rect, visual, HotKind::Click);
 }
 
+pub fn radio(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    amount: f32,
+    label: &str,
+    visual: Visual,
+    id: Option<u32>,
+) {
+    let palette = paint.palette;
+    let size = 18.0;
+    let circle = Rect::new(rect.x, rect.y + (rect.h - size) * 0.5, size, size);
+    let (cx, cy) = circle.center();
+    let on = amount.clamp(0.0, 1.0);
+    let rest = mix(palette.control, palette.control_hover, visual.hover);
+    let lit = press_mix(
+        mix(palette.accent, palette.text, visual.hover * 0.08),
+        &palette,
+        visual,
+    );
+    let fill_color = if visual.disabled {
+        mix(palette.control, palette.bg, 0.3)
+    } else {
+        mix(rest, lit, on)
+    };
+    let alpha = alpha_of(visual);
+    paint::fill(paint.target, circle, size * 0.5, fill_color, alpha);
+    let border = if visual.disabled {
+        palette.line
+    } else {
+        mix(
+            mix(palette.line, palette.muted, 0.35 + visual.hover * 0.3),
+            palette.accent,
+            on,
+        )
+    };
+    paint::stroke(paint.target, circle, size * 0.5, border, alpha, 1.0);
+    if on > 0.02 {
+        let dot_r = 4.2 * on;
+        let ink = if visual.disabled {
+            palette.muted
+        } else {
+            palette.accent_ink
+        };
+        paint::ellipse(paint.target, cx, cy, dot_r, dot_r, ink, on * alpha);
+    }
+    let text_rect = Rect::new(
+        circle.right() + 8.0,
+        rect.y,
+        (rect.w - 26.0).max(0.0),
+        rect.h,
+    );
+    let text_ink = if visual.disabled {
+        palette.muted
+    } else {
+        palette.text
+    };
+    paint::text(
+        paint.target,
+        &paint.fonts.body,
+        label,
+        text_rect,
+        text_ink,
+        alpha,
+    );
+    if !visual.disabled {
+        paint::focus_ring(
+            paint.target,
+            circle,
+            size * 0.5,
+            palette.accent,
+            visual.focus,
+        );
+    }
+    paint.hit(id, rect, visual, HotKind::Click);
+}
+
 pub fn slider(paint: &mut Paint<'_>, rect: Rect, value: f32, visual: Visual, id: Option<u32>) {
     let palette = paint.palette;
     let value = value.clamp(0.0, 1.0);
@@ -590,6 +668,7 @@ pub fn toggle(
 
 /// Icon picker row: caption title, glyph buttons, pick button. The preview
 /// well stays with the host (it may load a custom image file).
+#[cfg(feature = "device-widgets")]
 #[allow(clippy::too_many_arguments)]
 pub fn icon_row(
     paint: &mut Paint<'_>,
@@ -622,7 +701,7 @@ pub fn icon_row(
     button(
         paint,
         Rect::new(rect.x + 348.0, row, 84.0, 32.0),
-        "选图片",
+        "Browse",
         Role::Subtle,
         visual(pick),
         Some(pick),

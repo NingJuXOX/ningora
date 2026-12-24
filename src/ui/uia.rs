@@ -138,7 +138,8 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
         R::Disclosure { .. } => Role::Button,
         R::Option => Role::ListBoxOption,
         R::Progress => Role::ProgressIndicator,
-        R::Switch => Role::CheckBox,
+        R::Switch | R::Checkbox { .. } => Role::CheckBox,
+        R::Radio => Role::RadioButton,
         R::Slider => Role::Slider,
         R::TextInput => Role::TextInput,
         R::TextArea => Role::MultilineTextInput,
@@ -184,7 +185,9 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
             node.set_numeric_value_step(0.05);
         }
     }
-    if let Some(checked) = snapshot.checked {
+    if matches!(snapshot.role, R::Checkbox { mixed: true }) {
+        node.set_toggled(Toggled::Mixed);
+    } else if let Some(checked) = snapshot.checked {
         node.set_toggled(Toggled::from(checked));
     }
     if let Some(selected) = snapshot.selected {
@@ -195,7 +198,13 @@ fn describe(snapshot: &AccessibilityNode, scale: f32) -> Node {
     }
     let clickable = matches!(
         snapshot.role,
-        R::Button | R::Tab | R::Switch | R::Disclosure { .. } | R::Option
+        R::Button
+            | R::Tab
+            | R::Switch
+            | R::Checkbox { .. }
+            | R::Radio
+            | R::Disclosure { .. }
+            | R::Option
     );
     let focusable = clickable || matches!(snapshot.role, R::Slider | R::TextInput | R::TextArea);
     if snapshot.focused || (snapshot.enabled && focusable) {
@@ -433,5 +442,34 @@ mod tests {
         assert_eq!(node.live(), Some(Live::Polite));
         assert!(!node.supports_action(Action::Click));
         assert!(!node.supports_action(Action::Focus));
+    }
+
+    #[test]
+    fn checkbox_and_radio_roles_map_to_uia_controls() {
+        let mut unchecked = snapshot(20, None, AccessibilityRole::Checkbox { mixed: false });
+        unchecked.name = "Enable logs".into();
+        unchecked.checked = Some(false);
+        let node = describe(&unchecked, 1.0);
+        assert_eq!(node.role(), Role::CheckBox);
+        assert_eq!(node.toggled(), Some(Toggled::False));
+        assert!(node.supports_action(Action::Click));
+        assert!(node.supports_action(Action::Focus));
+
+        let mut mixed = snapshot(21, None, AccessibilityRole::Checkbox { mixed: true });
+        mixed.name = "Select all".into();
+        mixed.checked = Some(false);
+        let node = describe(&mixed, 1.0);
+        assert_eq!(node.role(), Role::CheckBox);
+        assert_eq!(node.toggled(), Some(Toggled::Mixed));
+
+        let mut radio = snapshot(22, None, AccessibilityRole::Radio);
+        radio.name = "Fast".into();
+        radio.selected = Some(true);
+        radio.checked = Some(true);
+        let node = describe(&radio, 1.0);
+        assert_eq!(node.role(), Role::RadioButton);
+        assert_eq!(node.is_selected(), Some(true));
+        assert!(node.supports_action(Action::Click));
+        assert!(node.supports_action(Action::Focus));
     }
 }

@@ -16,6 +16,7 @@ pub mod clipboard;
 pub mod debug;
 pub mod frame;
 pub mod geom;
+#[cfg(feature = "device-widgets")]
 pub mod glyph;
 pub mod hitch;
 pub mod interact;
@@ -23,6 +24,7 @@ pub mod paint;
 pub mod prelude;
 pub mod text_edit;
 pub mod theme;
+#[cfg(feature = "device-widgets")]
 mod tray_icon;
 pub mod ui;
 pub mod widgets;

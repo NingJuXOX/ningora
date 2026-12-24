@@ -95,6 +95,7 @@ pub enum Glyph {
     Custom,
 }
 
+#[cfg(feature = "device-widgets")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusKind {
     Online,
@@ -104,18 +105,20 @@ pub enum StatusKind {
     Missing,
 }
 
+#[cfg(feature = "device-widgets")]
 impl StatusKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Online => "在线",
-            Self::Charging => "充电",
-            Self::Sleep => "休眠",
-            Self::Offline => "离线",
-            Self::Missing => "未找到",
+            Self::Online => "Online",
+            Self::Charging => "Charging",
+            Self::Sleep => "Sleep",
+            Self::Offline => "Offline",
+            Self::Missing => "Missing",
         }
     }
 }
 
+#[cfg(feature = "device-widgets")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkState {
     Connected,
@@ -123,12 +126,13 @@ pub enum LinkState {
     Disconnected,
 }
 
+#[cfg(feature = "device-widgets")]
 impl LinkState {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connected => "已连接",
-            Self::Connecting => "正在连接",
-            Self::Disconnected => "未连接",
+            Self::Connected => "Connected",
+            Self::Connecting => "Connecting",
+            Self::Disconnected => "Disconnected",
         }
     }
 }

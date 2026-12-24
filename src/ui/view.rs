@@ -6,12 +6,12 @@
 mod composites;
 
 use super::layout::{
-    Align, Dimension, Direction, FontRole, Justify, LayoutElement, Size2, Style, TextMeasure,
-    TextRequest,
+    Align, Dimension, Direction, FontRole, GridColumns, Justify, LayoutElement, Size2, Style,
+    TextMeasure, TextRequest,
 };
 use super::AccessibilityRole;
 use crate::geom::Rect;
-use crate::interact::{Role, Visual};
+use crate::interact::{CheckMark, Role, Visual};
 use std::rc::Rc;
 
 /// Build a row of views in source order. Accepts a trailing comma.
@@ -31,6 +31,79 @@ macro_rules! column {
 }
 
 pub(super) type CustomRender = Rc<dyn for<'a> Fn(&mut crate::widgets::Paint<'a>, Rect, Visual)>;
+pub(super) type VirtualRowBuilder<M> = Rc<dyn Fn(usize) -> View<M>>;
+
+/// Semantic colour tone for [`View::badge`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    Neutral,
+    Accent,
+    Success,
+    Warn,
+    Danger,
+}
+
+/// How [`View::image`] scales its pixels inside the allocated rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Preserve aspect ratio and letterbox inside the box.
+    Contain,
+    /// Stretch to fill the entire box.
+    Fill,
+}
+
+/// Shared RGBA bitmap payload for [`View::image`].
+#[derive(Clone, Debug)]
+pub struct ImageData {
+    key: u64,
+    width: u32,
+    height: u32,
+    rgba: Rc<[u8]>,
+}
+
+impl ImageData {
+    /// Build image data from straight RGBA bytes. Returns `None` if dimensions
+    /// are zero or `rgba.len() != width * height * 4`.
+    pub fn from_rgba(width: u32, height: u32, rgba: impl Into<Vec<u8>>) -> Option<Self> {
+        let expected = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(4)?;
+        let bytes = rgba.into();
+        if width == 0 || height == 0 || bytes.len() != expected {
+            return None;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in width
+            .to_le_bytes()
+            .into_iter()
+            .chain(height.to_le_bytes())
+            .chain(bytes.iter().copied())
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        Some(Self {
+            key: if hash == 0 { 1 } else { hash },
+            width,
+            height,
+            rgba: Rc::from(bytes),
+        })
+    }
+
+    pub const fn key(&self) -> u64 {
+        self.key
+    }
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+}
 
 /// What a node paints. Text roles map to the existing DirectWrite fonts;
 /// controls delegate to the established immediate-mode widgets.
@@ -47,6 +120,41 @@ pub(crate) enum NodeKind<M> {
         role: Role,
         semantic: AccessibilityRole,
         action: Option<Rc<M>>,
+    },
+    Checkbox {
+        mark: CheckMark,
+        label: String,
+        action: Option<Rc<M>>,
+    },
+    Radio {
+        selected: bool,
+        label: String,
+        action: Option<Rc<M>>,
+    },
+    Badge {
+        label: String,
+        tone: BadgeTone,
+    },
+    Image {
+        data: ImageData,
+        fit: ImageFit,
+    },
+    Popover {
+        open: bool,
+        dismiss: Option<Rc<M>>,
+        content: Option<Box<View<M>>>,
+    },
+    #[cfg(feature = "dialog")]
+    Modal {
+        open: bool,
+        dismiss: Option<Rc<M>>,
+        content: Option<Box<View<M>>>,
+    },
+    ScrollArea,
+    VirtualList {
+        count: usize,
+        item_height: f32,
+        render_row: VirtualRowBuilder<M>,
     },
     SwitchRow {
         value: bool,
@@ -120,6 +228,7 @@ pub struct View<M> {
     pub(crate) accessible_name: Option<String>,
     pub(crate) accessible_description: Option<String>,
     pub(crate) accessible_selected: Option<bool>,
+    pub(crate) tooltip: Option<String>,
     pub(crate) children: Vec<View<M>>,
 }
 
@@ -136,6 +245,7 @@ impl<M> View<M> {
             accessible_name: None,
             accessible_description: None,
             accessible_selected: None,
+            tooltip: None,
             children: Vec::new(),
         }
     }
@@ -145,6 +255,51 @@ impl<M> View<M> {
     }
     pub fn row() -> Self {
         Self::new(NodeKind::Container, Style::row())
+    }
+    /// Horizontal row that wraps children onto additional lines when needed.
+    pub fn wrap_row() -> Self {
+        Self::row().wrap(true)
+    }
+    /// Equal-width multi-column grid container.
+    pub fn grid(columns: usize) -> Self {
+        Self::new(
+            NodeKind::Container,
+            Style::column().grid(GridColumns::Fixed(columns.max(1))),
+        )
+    }
+    /// Responsive grid that fits as many columns of at least `min_col_width` DIP as possible.
+    pub fn auto_grid(min_col_width: f32) -> Self {
+        Self::new(
+            NodeKind::Container,
+            Style::column().grid(GridColumns::AutoFill(min_col_width.max(1.0))),
+        )
+    }
+    /// Independent vertical scroll viewport. Set a height, max height, or `grow(1.0)`.
+    pub fn scroll_area(content: Self) -> Self {
+        let mut node = Self::new(NodeKind::ScrollArea, Style::column());
+        node.children.push(content);
+        node
+    }
+    /// Virtualized vertical list. Only rows overlapping the visible viewport
+    /// (plus a small overscan buffer) are built, laid out, and painted.
+    pub fn virtual_list(
+        count: usize,
+        item_height: f32,
+        render_row: impl Fn(usize) -> View<M> + 'static,
+    ) -> Self {
+        let item_height = if item_height.is_finite() {
+            item_height.max(1.0)
+        } else {
+            32.0
+        };
+        Self::new(
+            NodeKind::VirtualList {
+                count,
+                item_height,
+                render_row: Rc::new(render_row),
+            },
+            Style::column(),
+        )
     }
 
     /// Composite the subtree as one layer. Zero hides the subtree from
@@ -249,6 +404,115 @@ impl<M> View<M> {
         )
     }
 
+    /// Two-state checkbox with an inline label.
+    pub fn checkbox(checked: bool, label: impl Into<String>, action: impl Into<Option<M>>) -> Self {
+        Self::checkbox_mark(
+            if checked {
+                CheckMark::On
+            } else {
+                CheckMark::Off
+            },
+            label,
+            action,
+        )
+    }
+
+    /// Checkbox supporting `Off`, `On` and `Mixed` visual and UIA states.
+    pub fn checkbox_mark(
+        mark: CheckMark,
+        label: impl Into<String>,
+        action: impl Into<Option<M>>,
+    ) -> Self {
+        let action: Option<M> = action.into();
+        Self::new(
+            NodeKind::Checkbox {
+                mark,
+                label: label.into(),
+                action: action.map(Rc::new),
+            },
+            Style::default(),
+        )
+    }
+
+    /// Mutually exclusive radio choice with an inline label.
+    pub fn radio(selected: bool, label: impl Into<String>, action: impl Into<Option<M>>) -> Self {
+        let action: Option<M> = action.into();
+        Self::new(
+            NodeKind::Radio {
+                selected,
+                label: label.into(),
+                action: action.map(Rc::new),
+            },
+            Style::default(),
+        )
+    }
+
+    /// Read-only semantic pill badge.
+    pub fn badge(label: impl Into<String>, tone: BadgeTone) -> Self {
+        Self::new(
+            NodeKind::Badge {
+                label: label.into(),
+                tone,
+            },
+            Style::default(),
+        )
+    }
+
+    /// Display an RGBA bitmap cached by content key. Defaults to `ImageFit::Contain`.
+    pub fn image(data: ImageData) -> Self {
+        Self::new(
+            NodeKind::Image {
+                data,
+                fit: ImageFit::Contain,
+            },
+            Style::default(),
+        )
+    }
+
+    /// Set how an image scales inside its layout rectangle.
+    pub fn image_fit(mut self, fit: ImageFit) -> Self {
+        if let NodeKind::Image { fit: current, .. } = &mut self.kind {
+            *current = fit;
+        }
+        self
+    }
+
+    /// Anchor a floating overlay to `anchor` without shifting sibling layout.
+    /// When `open` is true, `content` renders above the page, intercepts pointer
+    /// hits, flips above the anchor near the bottom edge, and emits `dismiss`
+    /// on Escape or clicking outside.
+    pub fn popover(open: bool, dismiss: impl Into<Option<M>>, anchor: Self, content: Self) -> Self {
+        let dismiss: Option<M> = dismiss.into();
+        let mut node = Self::new(
+            NodeKind::Popover {
+                open,
+                dismiss: dismiss.map(Rc::new),
+                content: open.then(|| Box::new(content)),
+            },
+            Style::column(),
+        );
+        node.children.push(anchor);
+        node
+    }
+
+    /// Wrap this page in a reactive modal overlay without altering base layout
+    /// spacing. While `open` is true, input, focus and accessibility are trapped
+    /// inside `content`. Pressing Escape or clicking the backdrop emits `dismiss`.
+    #[cfg(feature = "dialog")]
+    pub fn with_modal(self, open: bool, dismiss: impl Into<Option<M>>, content: Self) -> Self {
+        let dismiss: Option<M> = dismiss.into();
+        let mut node = Self::new(
+            NodeKind::Modal {
+                open,
+                dismiss: dismiss.map(Rc::new),
+                content: open.then(|| Box::new(content)),
+            },
+            Style::column(),
+        );
+        node.children.push(self);
+        node
+    }
+
     /// `on_change` is called with the new 0..1 position during a drag and on arrow keys.
     pub fn slider(value: f32, on_change: impl Fn(f32) -> M + 'static) -> Self {
         let mapped: Rc<dyn Fn(f32) -> M> = Rc::new(on_change);
@@ -342,12 +606,24 @@ impl<M> View<M> {
     /// sibling (for example an edit paired with a caption, or a custom card).
     /// This is metadata for accessibility providers, not visible text.
     pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.accessible_name = Some(name.into());
+                return self;
+            }
+        }
         self.accessible_name = Some(name.into());
         self
     }
 
     /// Supply helper text for the accessible description.
     pub fn accessible_description(mut self, description: impl Into<String>) -> Self {
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.accessible_description = Some(description.into());
+                return self;
+            }
+        }
         self.accessible_description = Some(description.into());
         self
     }
@@ -355,6 +631,19 @@ impl<M> View<M> {
     /// Mark this control as the chosen entry in a set (theme, icon, device).
     pub fn accessible_selected(mut self, selected: bool) -> Self {
         self.accessible_selected = Some(selected);
+        self
+    }
+
+    /// Show a hover tooltip after the library's arm delay (`anim::TIP_ARM`).
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.tooltip = Some(text);
+                return self;
+            }
+        }
+        self.tooltip = Some(text);
         self
     }
 
@@ -371,10 +660,23 @@ impl<M> View<M> {
         self
     }
     pub fn key(mut self, key: impl Into<String>) -> Self {
-        self.key = Some(key.into());
+        let key = key.into();
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.key = Some(key);
+                return self;
+            }
+        }
+        self.key = Some(key);
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
+        if matches!(self.kind, NodeKind::Popover { .. }) {
+            if let Some(anchor) = self.children.first_mut() {
+                anchor.disabled = disabled;
+                return self;
+            }
+        }
         self.disabled = disabled;
         self
     }
@@ -426,6 +728,14 @@ impl<M> View<M> {
     }
     pub fn gap(mut self, value: f32) -> Self {
         self.style.gap = value.max(0.0);
+        self
+    }
+    pub fn row_gap(mut self, value: f32) -> Self {
+        self.style.row_gap = Some(value.max(0.0));
+        self
+    }
+    pub fn wrap(mut self, enabled: bool) -> Self {
+        self.style.wrap = enabled;
         self
     }
     pub fn width(mut self, value: f32) -> Self {
@@ -497,6 +807,12 @@ impl<M> LayoutElement for View<M> {
             self.style.direction
         }
     }
+    fn scrolls_y(&self) -> bool {
+        matches!(
+            self.kind,
+            NodeKind::ScrollArea | NodeKind::VirtualList { .. }
+        )
+    }
     fn style(&self) -> &Style {
         &self.style
     }
@@ -528,6 +844,33 @@ impl<M> LayoutElement for View<M> {
                 Some(Size2::new((label_width + 28.0).max(64.0), 34.0))
             }
             NodeKind::Switch { .. } => Some(Size2::new(46.0, 26.0)),
+            NodeKind::Checkbox { label, .. } | NodeKind::Radio { label, .. } => {
+                let label_w = if label.is_empty() {
+                    0.0
+                } else {
+                    meter
+                        .measure(&TextRequest {
+                            text: label,
+                            font: FontRole::Body,
+                            max_width: None,
+                        })
+                        .width
+                };
+                Some(Size2::new((26.0 + label_w).max(26.0), 28.0))
+            }
+            NodeKind::Badge { label, .. } => {
+                let label_w = meter
+                    .measure(&TextRequest {
+                        text: label,
+                        font: FontRole::Caption,
+                        max_width: None,
+                    })
+                    .width;
+                Some(Size2::new((label_w + 18.0).max(28.0), 22.0))
+            }
+            NodeKind::Image { data, .. } => {
+                Some(Size2::new(data.width() as f32, data.height() as f32))
+            }
             NodeKind::Progress(Some(_)) => Some(Size2::new(160.0, 6.0)),
             NodeKind::Progress(None) => Some(Size2::new(24.0, 24.0)),
             NodeKind::Slider { .. } => Some(Size2::new(180.0, 26.0)),
@@ -537,6 +880,10 @@ impl<M> LayoutElement for View<M> {
             NodeKind::Swatch { .. } => Some(Size2::new(28.0, 28.0)),
             NodeKind::Custom { .. } if self.children.is_empty() => Some(Size2::new(0.0, 0.0)),
             NodeKind::Divider => Some(Size2::new(0.0, 1.0)),
+            NodeKind::Popover { .. } => None,
+            #[cfg(feature = "dialog")]
+            NodeKind::Modal { .. } => None,
+            NodeKind::ScrollArea | NodeKind::VirtualList { .. } => None,
             NodeKind::Custom { .. }
             | NodeKind::Container
             | NodeKind::Card

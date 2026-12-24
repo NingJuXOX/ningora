@@ -11,9 +11,14 @@ description = "Ningora — Windows D2D/DirectWrite immediate-mode Fluent UI comp
 default = ["text-area", "dialog"]
 text-area = []
 dialog = []
+device-widgets = []
 
 [[example]]
 name = "checklist"
+required-features = ["dialog"]
+
+[[example]]
+name = "controls"
 required-features = ["dialog"]
 
 [[example]]

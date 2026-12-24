@@ -105,11 +105,23 @@ pub enum Justify {
     SpaceBetween,
 }
 
+/// Column sizing strategy for [`Style::grid`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GridColumns {
+    /// Fixed number of equal-width columns (clamped to at least 1).
+    Fixed(usize),
+    /// Responsive auto-fill: as many columns of at least `min_width` DIP as fit.
+    AutoFill(f32),
+}
+
 /// The small, explicit style vocabulary exposed by the declarative `ui` module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub direction: Direction,
     pub gap: f32,
+    pub row_gap: Option<f32>,
+    pub wrap: bool,
+    pub grid: Option<GridColumns>,
     pub padding: Edges,
     pub margin: Edges,
     pub width: Dimension,
@@ -131,6 +143,9 @@ impl Default for Style {
         Self {
             direction: Direction::Column,
             gap: 0.0,
+            row_gap: None,
+            wrap: false,
+            grid: None,
             padding: Edges::default(),
             margin: Edges::default(),
             width: Dimension::Auto,
@@ -167,6 +182,18 @@ impl Style {
     }
     pub fn gap(mut self, value: f32) -> Self {
         self.gap = nonneg(value);
+        self
+    }
+    pub fn row_gap(mut self, value: f32) -> Self {
+        self.row_gap = Some(nonneg(value));
+        self
+    }
+    pub fn wrap(mut self, enabled: bool) -> Self {
+        self.wrap = enabled;
+        self
+    }
+    pub fn grid(mut self, columns: GridColumns) -> Self {
+        self.grid = Some(columns);
         self
     }
     pub fn padding(mut self, value: f32) -> Self {
@@ -293,6 +320,10 @@ pub trait LayoutElement {
     fn direction_at(&self, _content_width: f32) -> Direction {
         self.style().direction
     }
+    /// True for containers whose content scrolls vertically inside a fixed/max height.
+    fn scrolls_y(&self) -> bool {
+        false
+    }
     fn children(&self) -> &[Self]
     where
         Self: Sized;
@@ -370,6 +401,24 @@ fn intrinsic<T: LayoutElement>(
         let gap = nonneg(style.gap) * children.len().saturating_sub(1) as f32;
         if children.is_empty() {
             (pad_w, pad_h)
+        } else if let (Some(_), Some(avail_w)) = (style.grid, content_available) {
+            let laid = layout_children(node, Direction::Column, avail_w, None, meter);
+            (avail_w + pad_w, laid.used_main + pad_h)
+        } else if style.wrap && style.direction == Direction::Row {
+            if let Some(avail_w) = content_available {
+                let laid = layout_children(node, Direction::Row, avail_w, None, meter);
+                (laid.used_main.min(avail_w) + pad_w, laid.used_cross + pad_h)
+            } else {
+                let mut row_width = 0.0f32;
+                let mut row_height = 0.0f32;
+                for child in children {
+                    let size = intrinsic(child, None, meter);
+                    let margin = child.style().margin;
+                    row_width += size.width + margin.horizontal();
+                    row_height = row_height.max(size.height + margin.vertical());
+                }
+                (row_width + gap + pad_w, row_height + pad_h)
+            }
         } else if style.direction == Direction::Row {
             let mut row_width = 0.0f32;
             let mut row_height = 0.0f32;
@@ -427,7 +476,11 @@ fn arrange<T: LayoutElement>(
         available_width,
     );
     let content_w = nonneg(width - pad_w);
-    let direction = node.direction_at(content_w);
+    let direction = if style.grid.is_some() {
+        Direction::Column
+    } else {
+        node.direction_at(content_w)
+    };
     let explicit_or_forced_h = forced_height.or_else(|| style.height.resolve(available_height));
     let height = if let Some(value) = explicit_or_forced_h {
         clamp_dimension(value, style.min_height, style.max_height, available_height)
@@ -449,10 +502,15 @@ fn arrange<T: LayoutElement>(
         )
     };
     let content_h = nonneg(height - pad_h);
+    let inner_height = if node.scrolls_y() {
+        None
+    } else {
+        Some(content_h)
+    };
     let inner = if node.children().is_empty() {
         Vec::new()
     } else {
-        layout_children(node, direction, content_w, Some(content_h), meter).children
+        layout_children(node, direction, content_w, inner_height, meter).children
     };
     LayoutBox {
         rect: Rect::new(0.0, 0.0, width, height),
@@ -518,6 +576,12 @@ fn layout_children<T: LayoutElement>(
             used_main: 0.0,
             used_cross: 0.0,
         };
+    }
+    if let Some(spec) = style.grid {
+        return layout_grid(style, children, spec, content_w, meter);
+    }
+    if style.wrap && direction == Direction::Row {
+        return layout_wrap_row(style, children, content_w, meter);
     }
     let horizontal = direction == Direction::Row;
     // A stacked row fills the narrower column. Per-child alignment still wins.
@@ -731,6 +795,179 @@ fn layout_children<T: LayoutElement>(
         children: placed,
         used_main,
         used_cross,
+    }
+}
+
+fn layout_grid<T: LayoutElement>(
+    style: &Style,
+    children: &[T],
+    spec: GridColumns,
+    content_w: f32,
+    meter: &dyn TextMeasure,
+) -> ChildrenLayout {
+    let col_gap = nonneg(style.gap);
+    let row_gap = nonneg(style.row_gap.unwrap_or(style.gap));
+    let cols = match spec {
+        GridColumns::Fixed(n) => n.max(1),
+        GridColumns::AutoFill(min_w) => {
+            let min_w = nonneg(min_w).max(1.0);
+            ((content_w + col_gap) / (min_w + col_gap)).floor().max(1.0) as usize
+        }
+    };
+    let col_w = nonneg((content_w - col_gap * cols.saturating_sub(1) as f32) / cols as f32);
+    let pad = style.padding;
+    let mut placed = Vec::with_capacity(children.len());
+    let mut y_cursor = 0.0f32;
+    let row_count = children.len().div_ceil(cols);
+    for (row_idx, chunk) in children.chunks(cols).enumerate() {
+        let mut row_boxes = Vec::with_capacity(chunk.len());
+        let mut row_h = 0.0f32;
+        for child in chunk {
+            let margin = child.style().margin;
+            let forced_w = Some(nonneg(col_w - margin.horizontal()));
+            let laid = arrange(child, Some(col_w), None, forced_w, None, meter);
+            row_h = row_h.max(laid.rect.h + margin.vertical());
+            row_boxes.push(laid);
+        }
+        for (col_idx, (child, mut laid)) in chunk.iter().zip(row_boxes).enumerate() {
+            let child_style = child.style();
+            let margin = child_style.margin;
+            let align = child_style.align_self.unwrap_or(style.align_items);
+            if align == Align::Stretch
+                && child_style.height == Dimension::Auto
+                && laid.rect.h + margin.vertical() < row_h - 0.01
+            {
+                let forced_w = Some(nonneg(col_w - margin.horizontal()));
+                let forced_h = Some(nonneg(row_h - margin.vertical()));
+                laid = arrange(child, Some(col_w), Some(row_h), forced_w, forced_h, meter);
+            }
+            let free_y = nonneg(row_h - (laid.rect.h + margin.vertical()));
+            let offset_y = match align {
+                Align::Center => free_y * 0.5,
+                Align::End => free_y,
+                Align::Start | Align::Stretch => 0.0,
+            };
+            laid.rect.x = pad.left + col_idx as f32 * (col_w + col_gap) + margin.left;
+            laid.rect.y = pad.top + y_cursor + offset_y + margin.top;
+            placed.push(laid);
+        }
+        y_cursor += row_h;
+        if row_idx + 1 < row_count {
+            y_cursor += row_gap;
+        }
+    }
+    ChildrenLayout {
+        children: placed,
+        used_main: y_cursor,
+        used_cross: content_w,
+    }
+}
+
+fn layout_wrap_row<T: LayoutElement>(
+    style: &Style,
+    children: &[T],
+    content_w: f32,
+    meter: &dyn TextMeasure,
+) -> ChildrenLayout {
+    let col_gap = nonneg(style.gap);
+    let row_gap = nonneg(style.row_gap.unwrap_or(style.gap));
+    let pad = style.padding;
+    let mut lines: Vec<Vec<(usize, LayoutBox, f32)>> = Vec::new();
+    let mut current: Vec<(usize, LayoutBox, f32)> = Vec::new();
+    let mut line_w = 0.0f32;
+    for (index, child) in children.iter().enumerate() {
+        let child_style = child.style();
+        let margin = child_style.margin;
+        let max_item_w = nonneg(content_w - margin.horizontal());
+        let basis = child_style
+            .flex_basis
+            .resolve(Some(content_w))
+            .or_else(|| child_style.width.resolve(Some(content_w)));
+        let forced_w = basis.map(|w| w.min(max_item_w));
+        let mut laid = arrange(child, Some(max_item_w), None, forced_w, None, meter);
+        if laid.rect.w > max_item_w {
+            laid = arrange(child, Some(max_item_w), None, Some(max_item_w), None, meter);
+        }
+        let item_w = laid.rect.w + margin.horizontal();
+        if !current.is_empty() && line_w + col_gap + item_w > content_w + 0.01 {
+            lines.push(current);
+            current = Vec::new();
+            line_w = 0.0;
+        }
+        if !current.is_empty() {
+            line_w += col_gap;
+        }
+        line_w += item_w;
+        current.push((index, laid, item_w));
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    let mut placed = Vec::with_capacity(children.len());
+    let mut y_cursor = 0.0f32;
+    let mut max_line_w = 0.0f32;
+    let line_count = lines.len();
+    for (line_idx, line) in lines.into_iter().enumerate() {
+        let line_used_w = line.iter().map(|(_, _, w)| *w).sum::<f32>()
+            + col_gap * line.len().saturating_sub(1) as f32;
+        max_line_w = max_line_w.max(line_used_w);
+        let line_h = line
+            .iter()
+            .map(|(i, b, _)| b.rect.h + children[*i].style().margin.vertical())
+            .fold(0.0f32, f32::max);
+        let leftover = nonneg(content_w - line_used_w);
+        let (start, extra_gap) = match style.justify_content {
+            Justify::Start => (0.0, 0.0),
+            Justify::Center => (leftover * 0.5, 0.0),
+            Justify::End => (leftover, 0.0),
+            Justify::SpaceBetween => {
+                if line.len() > 1 {
+                    (0.0, leftover / (line.len() - 1) as f32)
+                } else {
+                    (0.0, 0.0)
+                }
+            }
+        };
+        let mut cursor = start;
+        for (i, mut laid, item_w) in line {
+            let child_style = children[i].style();
+            let margin = child_style.margin;
+            let align = child_style.align_self.unwrap_or(style.align_items);
+            if align == Align::Stretch
+                && child_style.height == Dimension::Auto
+                && laid.rect.h + margin.vertical() < line_h - 0.01
+            {
+                let forced_w = Some(laid.rect.w);
+                let forced_h = Some(nonneg(line_h - margin.vertical()));
+                laid = arrange(
+                    &children[i],
+                    Some(content_w),
+                    Some(line_h),
+                    forced_w,
+                    forced_h,
+                    meter,
+                );
+            }
+            let free_y = nonneg(line_h - (laid.rect.h + margin.vertical()));
+            let offset_y = match align {
+                Align::Center => free_y * 0.5,
+                Align::End => free_y,
+                Align::Start | Align::Stretch => 0.0,
+            };
+            laid.rect.x = pad.left + cursor + margin.left;
+            laid.rect.y = pad.top + y_cursor + offset_y + margin.top;
+            placed.push(laid);
+            cursor += item_w + col_gap + extra_gap;
+        }
+        y_cursor += line_h;
+        if line_idx + 1 < line_count {
+            y_cursor += row_gap;
+        }
+    }
+    ChildrenLayout {
+        children: placed,
+        used_main: max_line_w,
+        used_cross: y_cursor,
     }
 }
 
@@ -975,5 +1212,110 @@ mod tests {
         close(placed.children[0].rect.w, 100.0);
         close(placed.children[1].rect.x, 110.0);
         close(placed.children[1].rect.w, 290.0);
+    }
+
+    #[test]
+    fn wrap_row_breaks_into_multiple_lines_and_computes_total_height() {
+        let root = TestNode::boxed(Style::row().wrap(true).gap(10.0).row_gap(6.0).padding(4.0))
+            .with(vec![
+                TestNode::boxed(Style::default().width(80.0).height(20.0)),
+                TestNode::boxed(Style::default().width(80.0).height(24.0)),
+                TestNode::boxed(Style::default().width(80.0).height(18.0)),
+            ]);
+        let placed = compute_content_layout(&root, 200.0, &MockMeter);
+        // Inner width is 192: items 0 & 1 fit (80 + 10 + 80 = 170), item 2 wraps.
+        close(placed.children[0].rect.x, 4.0);
+        close(placed.children[0].rect.y, 4.0);
+        close(placed.children[1].rect.x, 94.0);
+        close(placed.children[1].rect.y, 4.0);
+        close(placed.children[2].rect.x, 4.0);
+        close(placed.children[2].rect.y, 34.0); // 4 + 24 + 6
+        close(placed.rect.h, 56.0); // 4 + 24 + 6 + 18 + 4
+    }
+
+    #[test]
+    fn fixed_grid_distributes_columns_and_stretches_row_heights() {
+        let root = TestNode::boxed(
+            Style::column()
+                .grid(GridColumns::Fixed(2))
+                .gap(10.0)
+                .row_gap(8.0),
+        )
+        .with(vec![
+            TestNode::boxed(Style::default()), // auto height, should stretch to 40
+            TestNode::boxed(Style::default().height(40.0)),
+            TestNode::boxed(Style::default().height(20.0)),
+        ]);
+        let placed = compute_content_layout(&root, 210.0, &MockMeter);
+        close(placed.children[0].rect.w, 100.0);
+        close(placed.children[0].rect.h, 40.0);
+        close(placed.children[1].rect.x, 110.0);
+        close(placed.children[1].rect.w, 100.0);
+        close(placed.children[2].rect.x, 0.0);
+        close(placed.children[2].rect.y, 48.0);
+        close(placed.rect.h, 68.0);
+    }
+
+    #[test]
+    fn auto_grid_adapts_column_count_to_container_width() {
+        let make = || {
+            TestNode::boxed(Style::column().grid(GridColumns::AutoFill(100.0)).gap(10.0)).with(
+                vec![
+                    TestNode::boxed(Style::default().height(30.0)),
+                    TestNode::boxed(Style::default().height(30.0)),
+                    TestNode::boxed(Style::default().height(30.0)),
+                ],
+            )
+        };
+        let wide = compute_content_layout(&make(), 350.0, &MockMeter);
+        // 3 columns fit (3 * 100 + 2 * 10 = 320 <= 350)
+        assert_eq!(wide.children[2].rect.y, 0.0);
+        let narrow = compute_content_layout(&make(), 220.0, &MockMeter);
+        // 2 columns fit (2 * 100 + 10 = 210 <= 220); item 2 wraps to row 2
+        close(narrow.children[2].rect.y, 40.0);
+    }
+
+    struct ScrollNode {
+        style: Style,
+        children: Vec<ScrollNode>,
+    }
+
+    impl LayoutElement for ScrollNode {
+        fn style(&self) -> &Style {
+            &self.style
+        }
+        fn scrolls_y(&self) -> bool {
+            true
+        }
+        fn children(&self) -> &[Self] {
+            &self.children
+        }
+        fn measure(&self, _: Option<f32>, _: &dyn TextMeasure) -> Option<Size2> {
+            None
+        }
+    }
+
+    #[test]
+    fn scroll_area_keeps_child_natural_height_without_shrinking() {
+        let child = ScrollNode {
+            style: Style::column(),
+            children: vec![
+                ScrollNode {
+                    style: Style::default().height(120.0),
+                    children: Vec::new(),
+                },
+                ScrollNode {
+                    style: Style::default().height(180.0),
+                    children: Vec::new(),
+                },
+            ],
+        };
+        let scroller = ScrollNode {
+            style: Style::column().height(100.0),
+            children: vec![child],
+        };
+        let placed = compute_content_layout(&scroller, 200.0, &MockMeter);
+        close(placed.rect.h, 100.0);
+        close(placed.children[0].rect.h, 300.0);
     }
 }

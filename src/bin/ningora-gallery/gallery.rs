@@ -7,12 +7,15 @@ use ningora::anim::{
 use ningora::frame::Scene;
 use ningora::geom::{place_popup, Rect};
 use ningora::interact::{
-    hit_at, sync_visual, visual_of, CheckMark, Glyph, Hot, HotKind, LinkState, Role, StatusKind,
-    Visual,
+    hit_at, sync_visual, visual_of, CheckMark, Glyph, Hot, HotKind, Role, Visual,
 };
+#[cfg(feature = "device-widgets")]
+use ningora::interact::{LinkState, StatusKind};
 use ningora::paint::{self, Fonts};
 use ningora::theme::{Theme, ThemeMode, ACCENTS};
-use ningora::widgets::{self, caret_index, slider_value_at, DeviceSample, MarkSide, Paint};
+#[cfg(feature = "device-widgets")]
+use ningora::widgets::DeviceSample;
+use ningora::widgets::{self, caret_index, slider_value_at, MarkSide, Paint};
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 
@@ -59,6 +62,7 @@ pub const POP_REFRESH: u32 = 130;
 pub const POP_DETAIL: u32 = 131;
 pub const POP_REMOVE: u32 = 132;
 pub const POP_PLATE: u32 = 133;
+#[cfg(feature = "device-widgets")]
 pub const DEVICE_BASE: u32 = 140;
 pub const NAV_PILL: u32 = 220;
 pub const DIALOG_TRACK: u32 = 221;
@@ -160,12 +164,17 @@ const FOCUS_ORDER: &[u32] = &[
     OPEN_DIALOG,
     OPEN_POPOVER,
     OPEN_TOAST,
+    #[cfg(feature = "device-widgets")]
     140,
+    #[cfg(feature = "device-widgets")]
     141,
+    #[cfg(feature = "device-widgets")]
     142,
+    #[cfg(feature = "device-widgets")]
     143,
 ];
 
+#[cfg(feature = "device-widgets")]
 const DEVICES: [DeviceSample<'static>; 4] = [
     DeviceSample {
         name: "办公鼠标",
@@ -706,20 +715,26 @@ impl Gallery {
         y = self.row_block(paint, area.at(y));
 
         y += 8.0;
-        y = self.section(
-            paint,
-            area.x,
-            y,
-            column,
-            "设备组件",
-            "电量色带和 studio 一致：充电、低于 20、低于 60、其余用主题色",
-        );
-        y = self.battery_block(paint, area.at(y));
-        y = self.icon_well_block(paint, area.at(y));
-        y = self.badge_block(paint, area.at(y));
-        let (next, pulse) = self.link_block(paint, area.at(y));
-        y = next;
-        y = self.card_block(paint, area.at(y));
+        #[cfg(feature = "device-widgets")]
+        let pulse = {
+            y = self.section(
+                paint,
+                area.x,
+                y,
+                column,
+                "设备组件",
+                "电量色带和 studio 一致：充电、低于 20、低于 60、其余用主题色",
+            );
+            y = self.battery_block(paint, area.at(y));
+            y = self.icon_well_block(paint, area.at(y));
+            y = self.badge_block(paint, area.at(y));
+            let (next, pulse) = self.link_block(paint, area.at(y));
+            y = next;
+            y = self.card_block(paint, area.at(y));
+            pulse
+        };
+        #[cfg(not(feature = "device-widgets"))]
+        let pulse = false;
 
         y += 8.0;
         y = self.section(
@@ -1205,6 +1220,7 @@ impl Gallery {
         y + 64.0
     }
 
+    #[cfg(feature = "device-widgets")]
     fn battery_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
         let x = block.x;
         let w = block.w;
@@ -1253,6 +1269,7 @@ impl Gallery {
         y + row_h * levels.len() as f32 + 8.0
     }
 
+    #[cfg(feature = "device-widgets")]
     fn icon_well_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
         let x = block.x;
         let mut y = block.y;
@@ -1281,6 +1298,7 @@ impl Gallery {
         y + 80.0
     }
 
+    #[cfg(feature = "device-widgets")]
     fn badge_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
         let x = block.x;
         let mut y = block.y;
@@ -1305,6 +1323,7 @@ impl Gallery {
         y + 40.0
     }
 
+    #[cfg(feature = "device-widgets")]
     fn link_block(&self, paint: &mut Paint<'_>, block: Block) -> (f32, bool) {
         let x = block.x;
         let mut y = block.y;
@@ -1335,6 +1354,7 @@ impl Gallery {
         (y + 52.0, visible)
     }
 
+    #[cfg(feature = "device-widgets")]
     fn card_block(&self, paint: &mut Paint<'_>, block: Block) -> f32 {
         let x = block.x;
         let w = block.w;
@@ -1556,6 +1576,7 @@ impl Gallery {
                     danger: true,
                     extra: None,
                     confirm_label: "",
+                    cancel_label: "取消",
                 },
             );
         }
@@ -1633,6 +1654,7 @@ impl Gallery {
         Rect::new(x, HEADER + content_y - self.scroll, w, h)
     }
 
+    #[cfg(feature = "device-widgets")]
     fn visible(&self, content_y: f32, h: f32, top: f32, bottom: f32) -> bool {
         let y = HEADER + content_y - self.scroll;
         y + h >= top && y <= bottom
@@ -1881,6 +1903,7 @@ impl Gallery {
                 self.popover = false;
                 self.push_toast(label.to_owned());
             }
+            #[cfg(feature = "device-widgets")]
             140..=143 => {
                 let index = (id - DEVICE_BASE) as usize;
                 if let Some(sample) = DEVICES.get(index) {

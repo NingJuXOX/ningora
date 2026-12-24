@@ -133,6 +133,56 @@ impl<M> View<M> {
         }))
     }
 
+    /// A vertical group of mutually exclusive radio buttons.
+    /// Arrow keys move selection within the group.
+    pub fn radio_group<L: Into<String>>(
+        selected: usize,
+        items: impl IntoIterator<Item = (L, M)>,
+    ) -> Self {
+        Self::column().gap(6.0).children(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, msg))| Self::radio(i == selected, label, msg)),
+        )
+    }
+
+    /// A controlled floating dropdown overlay. Unlike [`Self::select`], opening
+    /// this list floats above surrounding controls without reflowing the page.
+    pub fn dropdown<L: Into<String>>(
+        selected: usize,
+        open: bool,
+        toggle: M,
+        items: impl IntoIterator<Item = (L, M)>,
+    ) -> Self
+    where
+        M: Clone,
+    {
+        let items: Vec<(String, M)> = items
+            .into_iter()
+            .map(|(label, msg)| (label.into(), msg))
+            .collect();
+        let label = items.get(selected).map_or("—", |(label, _)| label.as_str());
+        let expanded = open && !items.is_empty();
+        let arrow = if expanded { "▴" } else { "▾" };
+        let header = Self::choice(
+            format!("{label}  {arrow}"),
+            toggle.clone(),
+            AccessibilityRole::Disclosure { expanded },
+            false,
+        )
+        .accessible_name(label)
+        .disabled(items.is_empty());
+        let list =
+            Self::column()
+                .padding(6.0)
+                .gap(4.0)
+                .children(items.into_iter().enumerate().map(|(i, (label, msg))| {
+                    Self::choice(label, msg, AccessibilityRole::Option, i == selected)
+                }));
+        Self::popover(expanded, toggle, header, list)
+    }
+
     /// A read-only progress bar with a fraction in 0..=1.
     pub fn progress(value: f32) -> Self {
         let value = if value.is_nan() {

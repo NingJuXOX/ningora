@@ -1,5 +1,6 @@
 //! Direct2D helpers. Brushes are cached per target; drop them when the target is rebuilt.
 
+#[cfg(feature = "device-widgets")]
 pub(crate) mod fx;
 
 use crate::geom::Rect;
@@ -25,8 +26,11 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_CHARACTER,
+};
+#[cfg(feature = "device-widgets")]
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -138,9 +142,11 @@ fn meter_add(slot: &Cell<u64>, start: Instant) {
 }
 
 pub fn drop_brushes() {
+    #[cfg(feature = "device-widgets")]
     fx::reset();
     BRUSHES.with(|slot| slot.borrow_mut().clear());
     IMAGES.with(|slot| slot.borrow_mut().clear());
+    #[cfg(feature = "device-widgets")]
     crate::tray_icon::drop_bitmaps();
 }
 
@@ -285,9 +291,13 @@ pub struct Fonts {
     pub caption: IDWriteTextFormat,
     pub caption_center: IDWriteTextFormat,
     pub percent: IDWriteTextFormat,
+    #[cfg(feature = "device-widgets")]
     pub(crate) device_name: IDWriteTextFormat,
+    #[cfg(feature = "device-widgets")]
     pub(crate) device_name_small: IDWriteTextFormat,
+    #[cfg(feature = "device-widgets")]
     pub(crate) reading: IDWriteTextFormat,
+    #[cfg(feature = "device-widgets")]
     pub(crate) reading_small: IDWriteTextFormat,
     pub icon: IDWriteTextFormat,
     pub area: IDWriteTextFormat,
@@ -309,9 +319,13 @@ impl Fonts {
             caption: text_format(write, 12.0, false, false, false)?,
             caption_center: text_format(write, 12.0, false, true, false)?,
             percent: text_format(write, 22.0, true, true, false)?,
+            #[cfg(feature = "device-widgets")]
             device_name: single_line(write, 18.0)?,
+            #[cfg(feature = "device-widgets")]
             device_name_small: single_line(write, 14.0)?,
+            #[cfg(feature = "device-widgets")]
             reading: text_format(write, 44.0, true, true, false)?,
+            #[cfg(feature = "device-widgets")]
             reading_small: text_format(write, 32.0, true, true, false)?,
             icon: icon_format(write, 16.0)?,
             area: {
@@ -348,6 +362,7 @@ fn icon_format(write: &IDWriteFactory, size: f32) -> windows::core::Result<IDWri
     Ok(format)
 }
 
+#[cfg(feature = "device-widgets")]
 fn single_line(write: &IDWriteFactory, size: f32) -> windows::core::Result<IDWriteTextFormat> {
     let format = text_format(write, size, true, false, false)?;
     let trim = DWRITE_TRIMMING {

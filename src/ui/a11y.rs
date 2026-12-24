@@ -29,6 +29,12 @@ pub enum AccessibilityRole {
     /// Determinate for a bar, indeterminate for a spinner.
     Progress,
     Switch,
+    /// Two-state or indeterminate checkbox (`mixed == true`).
+    Checkbox {
+        mixed: bool,
+    },
+    /// Mutually exclusive choice within a group of siblings.
+    Radio,
     Slider,
     TextInput,
     TextArea,

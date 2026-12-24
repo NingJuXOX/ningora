@@ -438,7 +438,7 @@ fn pump() -> Result<(), String> {
             return Ok(());
         }
         if status.0 < 0 {
-            return Err("消息循环中断".to_owned());
+            return Err("message loop terminated unexpectedly".to_owned());
         }
         // SAFETY: message was just filled by GetMessageW.
         unsafe {
@@ -1295,7 +1295,7 @@ fn paint_window(hwnd: HWND) {
 fn ensure_target(app: &mut App, hwnd: HWND) -> Result<(), String> {
     let (w, h) = client_px(hwnd);
     if w == 0 || h == 0 {
-        return Err("窗口尚未显示".to_owned());
+        return Err("window is not shown yet".to_owned());
     }
     if app.target.is_some() {
         return Ok(());

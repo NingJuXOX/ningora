@@ -110,7 +110,7 @@ impl<M> Modal<M> {
             width,
             height,
         );
-        self.ui.prepare_overlay(&view, &layout, clip);
+        self.ui.prepare_overlay(&view, &layout, clip, meter);
         if let Some(root) = self.ui.accessibility.first_mut() {
             root.role = AccessibilityRole::Dialog;
             root.bounds = clip;

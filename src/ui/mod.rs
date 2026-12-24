@@ -11,11 +11,12 @@ pub mod runtime;
 pub(crate) mod uia;
 pub mod view;
 
+pub use crate::interact::CheckMark;
 pub use a11y::{AccessibilityAction, AccessibilityNode, AccessibilityRequest, AccessibilityRole};
 pub use runtime::{NodeId, Ui, UiEvent};
-pub use view::{TextFilter, View};
+pub use view::{BadgeTone, ImageData, ImageFit, TextFilter, View};
 
 pub use layout::{
-    compute_layout, Align, Dimension, Direction, Edges, FontRole, Justify, LayoutBox,
+    compute_layout, Align, Dimension, Direction, Edges, FontRole, GridColumns, Justify, LayoutBox,
     LayoutElement, Size2, Style, TextMeasure, TextRequest,
 };

@@ -187,6 +187,13 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
     pub fn focused(&self) -> Option<&str> {
         self.nodes().iter().find(|n| n.focused)?.key.as_deref()
     }
+    /// Active hover tooltip text, once its arm delay has revealed it.
+    pub fn tooltip(&self) -> Option<&str> {
+        if self.scene.modal().is_some() {
+            return None;
+        }
+        self.scene.ui.active_tooltip().map(|(text, _)| text)
+    }
     pub fn scroll_offset(&self) -> f32 {
         self.scene
             .modal()
@@ -229,6 +236,17 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
     }
     pub fn wheel(&mut self, delta: i32) {
         self.apply(|scene| scene.wheel(delta));
+    }
+    /// Move the pointer to `(x, y)` in DIP and deliver a wheel notch.
+    pub fn wheel_at(&mut self, x: f32, y: f32, delta: i32) {
+        self.apply(|scene| {
+            scene.pointer_move(x, y);
+            scene.wheel(delta);
+        });
+    }
+    /// Current vertical scroll offset of a keyed `scroll_area` or `virtual_list`.
+    pub fn scroll_area_offset(&self, key: &str) -> Option<f32> {
+        self.scene.ui.scroll_area_offset(key)
     }
     pub fn press(&mut self, key: Key) -> bool {
         self.apply(|scene| {

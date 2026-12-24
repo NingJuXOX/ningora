@@ -396,8 +396,10 @@ pub struct Dialog<'a> {
     /// Optional middle action (label, role, visual, id), drawn between the
     /// cancel and confirm buttons; shifts them apart to make room.
     pub extra: Option<(&'a str, Role, Visual, u32)>,
-    /// Confirm-button label override; empty keeps the default 确定.
+    /// Confirm-button label override; empty keeps the default "OK".
     pub confirm_label: &'a str,
+    /// Cancel-button label override; empty keeps the default "Cancel".
+    pub cancel_label: &'a str,
 }
 
 pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<'_>) {
@@ -409,6 +411,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         danger,
         extra,
         confirm_label,
+        cancel_label,
     } = *dialog;
 
     let reveal = reveal.clamp(0.0, 1.0);
@@ -452,10 +455,15 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         paint.palette.muted,
         reveal,
     );
+    let cancel_label = if cancel_label.is_empty() {
+        "Cancel"
+    } else {
+        cancel_label
+    };
     button(
         paint,
         layout.cancel,
-        "取消",
+        cancel_label,
         Role::Subtle,
         cancel,
         Some(cancel_id),
@@ -464,7 +472,7 @@ pub fn dialog(paint: &mut Paint<'_>, client: Rect, reveal: f32, dialog: &Dialog<
         button(paint, bounds, label, role, visual, Some(id));
     }
     let confirm_label = if confirm_label.is_empty() {
-        "确定"
+        "OK"
     } else {
         confirm_label
     };
