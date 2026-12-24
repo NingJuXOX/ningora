@@ -1,8 +1,10 @@
+#[cfg(feature = "file-drop")]
+use super::DropHandler;
 use super::{
     context::Command,
     motion::Tracks,
     overlay::{Choice, Modal, Toast},
-    App, Context, DropHandler, KeyHandler, ViewContext,
+    App, Context, KeyHandler, ViewContext,
 };
 use crate::frame::Scene;
 use crate::geom::Rect;
@@ -11,6 +13,7 @@ use crate::paint::{self, Fonts};
 use crate::theme::{Palette, ThemeTokens};
 use crate::ui::{AccessibilityAction, AccessibilityNode, Dimension, Size2, Ui, View};
 use crate::{AnimationManager, Theme};
+#[cfg(feature = "file-drop")]
 use std::path::PathBuf;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
@@ -32,6 +35,7 @@ pub(super) struct AppScene<S, M, V, U> {
     dpi: u32,
     inspector: bool,
     on_key: Option<KeyHandler<M>>,
+    #[cfg(feature = "file-drop")]
     on_drop_files: Option<DropHandler<M>>,
     pending_windows: Vec<Box<dyn Scene>>,
     opened_window_titles: Vec<String>,
@@ -58,6 +62,7 @@ where
             .take()
             .and_then(|any| any.downcast::<KeyHandler<M>>().ok())
             .map(|b| *b);
+        #[cfg(feature = "file-drop")]
         let on_drop_files = app
             .options
             .on_drop_files
@@ -84,6 +89,7 @@ where
             modal: None,
             toast: None,
             on_key,
+            #[cfg(feature = "file-drop")]
             on_drop_files,
             pending_windows: Vec::new(),
             opened_window_titles: Vec::new(),
@@ -508,9 +514,11 @@ where
         }
         false
     }
+    #[cfg(feature = "file-drop")]
     fn accepts_file_drop(&self) -> bool {
         self.on_drop_files.is_some()
     }
+    #[cfg(feature = "file-drop")]
     fn files_dropped(&mut self, paths: Vec<PathBuf>) -> bool {
         let Some(handler) = &self.on_drop_files else {
             return false;

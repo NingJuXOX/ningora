@@ -89,7 +89,7 @@ impl<M: Clone> Ui<M> {
                     disabled: false,
                     ..
                 }) => {
-                    if let Some(edit) = self.text_edits.get_mut(&id) {
+                    if let Some(edit) = vec_map_get_mut(&mut self.text_edits, &id) {
                         edit.reset(&value);
                     }
                     self.emit_text_change(id, value);

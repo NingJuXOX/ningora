@@ -1,22 +1,23 @@
 use crate::{anim::TrackId, ui::Size2, AnimationManager, Motion};
-use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Tracks {
-    names: HashMap<String, u32>,
-    used: HashSet<u32>,
+    entries: Vec<(String, u32, bool)>,
     next: u32,
     manager: AnimationManager,
 }
 
 impl Tracks {
     pub fn build<T>(&mut self, size: Size2, view: impl FnOnce(&mut ViewContext<'_>) -> T) -> T {
-        self.used.clear();
+        for (_, _, seen) in &mut self.entries {
+            *seen = false;
+        }
         let result = view(&mut ViewContext { size, tracks: self });
-        if self.used.len() != self.names.len() {
-            self.names.retain(|_, id| self.used.contains(id));
-            self.manager.retain_controls(|id| self.used.contains(&id));
+        if self.entries.iter().any(|(_, _, seen)| !*seen) {
+            self.entries.retain(|(_, _, seen)| *seen);
+            self.manager
+                .retain_controls(|id| self.entries.iter().any(|(_, eid, _)| *eid == id));
         }
         result
     }
@@ -47,17 +48,19 @@ impl ViewContext<'_> {
     pub fn animate(&mut self, key: &str, goal: f32, motion: Motion) -> f32 {
         let goal = if goal.is_finite() { goal } else { 0.0 };
         let tracks = &mut self.tracks;
-        let id = match tracks.names.get(key) {
-            Some(&id) => id,
+        let id = match tracks.entries.iter_mut().find(|(name, _, _)| name == key) {
+            Some((_, id, seen)) => {
+                *seen = true;
+                *id
+            }
             None => {
                 let id = tracks.next;
                 tracks.next = id.wrapping_add(1);
-                tracks.names.insert(key.to_owned(), id);
+                tracks.entries.push((key.to_owned(), id, true));
                 tracks.manager.snap(TrackId::new(id, 0), goal);
                 id
             }
         };
-        tracks.used.insert(id);
         let track = TrackId::new(id, 0);
         tracks.manager.set_goal(track, goal, motion);
         tracks.manager.get(track)

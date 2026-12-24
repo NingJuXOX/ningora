@@ -270,7 +270,8 @@ impl<S: 'static, M: Clone + 'static> TestApp<S, M> {
         self.apply(|scene| scene.double_click(crate::interact::MouseButton::Left, x, y));
         Ok(())
     }
-    /// Simulate dropping files onto the window.
+    /// Simulate dropping files onto the window (`file-drop` feature).
+    #[cfg(feature = "file-drop")]
     pub fn drop_files(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
         let paths: Vec<_> = paths.into_iter().collect();
         self.apply(|scene| {

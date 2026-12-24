@@ -7,7 +7,7 @@ use crate::interact::{Modifiers, MouseButton};
 use crate::paint::{self, Fonts};
 use crate::theme::{system_contrast, system_light, Palette, ThemeTokens};
 use std::cell::RefCell;
-use std::collections::HashMap;
+#[cfg(feature = "file-drop")]
 use std::path::PathBuf;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -59,6 +59,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
+#[cfg(feature = "file-drop")]
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
@@ -78,6 +79,7 @@ const IDLE_TIMER: usize = 1;
 const WM_WAKE: u32 = 0x8001;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
+#[cfg(feature = "file-drop")]
 const WM_DROPFILES: u32 = 0x0233;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_CHAR: u32 = 0x0102;
@@ -97,10 +99,20 @@ pub enum Backdrop {
 
 thread_local! {
     static SHARED: RefCell<Option<SharedDraw>> = const { RefCell::new(None) };
-    static WINDOWS: RefCell<HashMap<isize, WindowState>> = RefCell::new(HashMap::new());
+    static WINDOWS: RefCell<Vec<(isize, WindowState)>> = const { RefCell::new(Vec::new()) };
     static PACER: RefCell<Option<FramePacer>> = const { RefCell::new(None) };
     static BEAT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static IME_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn find_window(list: &[(isize, WindowState)], key: isize) -> Option<&WindowState> {
+    list.iter()
+        .find_map(|(id, win)| (*id == key).then_some(win))
+}
+
+fn find_window_mut(list: &mut [(isize, WindowState)], key: isize) -> Option<&mut WindowState> {
+    list.iter_mut()
+        .find_map(|(id, win)| (*id == key).then_some(win))
 }
 
 struct SharedDraw {
@@ -215,9 +227,11 @@ pub trait Scene {
         self.key_with_modifiers(vk, modifiers.shift, modifiers.ctrl)
     }
     fn insert_char(&mut self, ch: char) -> bool;
+    #[cfg(feature = "file-drop")]
     fn accepts_file_drop(&self) -> bool {
         false
     }
+    #[cfg(feature = "file-drop")]
     fn files_dropped(&mut self, _paths: Vec<PathBuf>) -> bool {
         false
     }
@@ -309,6 +323,7 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
     let design = scene.design_size();
     let title = scene.title().to_owned();
     let class_name = scene.class_name().to_owned();
+    #[cfg(feature = "file-drop")]
     let accepts_drop = scene.accepts_file_drop();
     let custom_fonts = scene.theme_tokens().and_then(|tokens| {
         let default = ThemeTokens::default();
@@ -338,6 +353,7 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
     let backdrop = scene.backdrop();
 
     let hwnd = create_window(&class_name, &title, design, dpi)?;
+    #[cfg(feature = "file-drop")]
     if accepts_drop {
         // SAFETY: hwnd is a valid live window created on this thread.
         unsafe { DragAcceptFiles(hwnd, true) };
@@ -347,7 +363,7 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
     scene.set_dpi(render_dpi);
     let dark_frame = scene.dark_caption();
     WINDOWS.with(|slot| {
-        slot.borrow_mut().insert(
+        slot.borrow_mut().push((
             hwnd.0 as isize,
             WindowState {
                 scene: Some(scene),
@@ -363,7 +379,7 @@ fn init_window(mut scene: Box<dyn Scene>) -> Result<HWND, String> {
                 design,
                 uia: Some(crate::ui::uia::AccessibilityBridge::new(hwnd.0 as isize)),
             },
-        );
+        ));
     });
     #[cfg(feature = "backdrop")]
     apply_frame(hwnd, dark_frame, backdrop);
@@ -487,7 +503,7 @@ fn create_window(
 }
 
 fn live_hwnds() -> Vec<isize> {
-    WINDOWS.with(|slot| slot.borrow().keys().copied().collect())
+    WINDOWS.with(|slot| slot.borrow().iter().map(|(raw, _)| *raw).collect())
 }
 
 fn pump() -> Result<(), String> {
@@ -555,25 +571,23 @@ fn flush_scene() {
     let pending: Vec<isize> = WINDOWS.with(|slot| {
         slot.borrow()
             .iter()
-            .filter_map(|(&raw, win)| {
+            .filter_map(|(raw, win)| {
                 win.scene
                     .as_ref()
                     .is_some_and(|scene| scene.needs_flush())
-                    .then_some(raw)
+                    .then_some(*raw)
             })
             .collect()
     });
     for raw in pending {
         let mut scene = WINDOWS.with(|slot| {
-            slot.borrow_mut()
-                .get_mut(&raw)
-                .and_then(|win| win.scene.take())
+            find_window_mut(&mut slot.borrow_mut(), raw).and_then(|win| win.scene.take())
         });
         if let Some(scene) = scene.as_mut() {
             scene.flush();
         }
         WINDOWS.with(|slot| {
-            if let Some(win) = slot.borrow_mut().get_mut(&raw) {
+            if let Some(win) = find_window_mut(&mut slot.borrow_mut(), raw) {
                 if win.scene.is_none() {
                     win.scene = scene;
                 }
@@ -716,6 +730,7 @@ fn current_modifiers() -> Modifiers {
     }
 }
 
+#[cfg(feature = "file-drop")]
 fn handle_drop_files(hwnd: HWND, wparam: WPARAM) {
     let hdrop = HDROP(wparam.0 as *mut core::ffi::c_void);
     // SAFETY: queries the number of dropped files from the shell HDROP handle.
@@ -737,8 +752,7 @@ fn handle_drop_files(hwnd: HWND, wparam: WPARAM) {
     }
     let key = hwnd.0 as isize;
     let dirty = WINDOWS.with(|slot| {
-        slot.borrow_mut()
-            .get_mut(&key)
+        find_window_mut(&mut slot.borrow_mut(), key)
             .and_then(|win| win.scene.as_mut())
             .is_some_and(|scene| scene.files_dropped(paths))
     });
@@ -752,13 +766,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_DESTROY {
         // SAFETY: the idle timer belongs to this window.
         let _stopped = unsafe { KillTimer(hwnd, IDLE_TIMER) };
-        let empty = if let Some(mut win) = WINDOWS.with(|slot| slot.borrow_mut().remove(&key)) {
+        let removed = WINDOWS.with(|slot| {
+            let mut list = slot.borrow_mut();
+            list.iter()
+                .position(|(id, _)| *id == key)
+                .map(|pos| list.swap_remove(pos).1)
+        });
+        if let Some(mut win) = removed {
             drop(win.uia.take());
             win.target = None;
-            WINDOWS.with(|slot| slot.borrow().is_empty())
-        } else {
-            WINDOWS.with(|slot| slot.borrow().is_empty())
-        };
+        }
+        let empty = WINDOWS.with(|slot| slot.borrow().is_empty());
         if empty {
             paint::drop_brushes();
             SHARED.with(|slot| *slot.borrow_mut() = None);
@@ -772,8 +790,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
         let focused = msg == WM_SETFOCUS;
         let events = WINDOWS.with(|slot| {
-            slot.borrow_mut()
-                .get_mut(&key)
+            find_window_mut(&mut slot.borrow_mut(), key)
                 .and_then(|win| win.uia.as_mut())
                 .and_then(|uia| uia.update_window_focus_state(focused))
         });
@@ -785,8 +802,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let request = crate::ui::uia::take_action(lparam.0);
         let handled = request.as_ref().is_some_and(|request| {
             WINDOWS.with(|slot| {
-                slot.borrow_mut()
-                    .get_mut(&key)
+                find_window_mut(&mut slot.borrow_mut(), key)
                     .and_then(|win| win.scene.as_mut())
                     .is_some_and(|scene| scene.accessibility_action(request.node, &request.action))
             })
@@ -799,7 +815,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_GETOBJECT {
         let reply = WINDOWS.with(|slot| {
             let mut state = slot.borrow_mut();
-            let win = state.get_mut(&key)?;
+            let win = find_window_mut(&mut state, key)?;
             win.uia.as_mut()?.get_object(wparam.0, lparam.0)
         });
         if let Some(reply) = reply {
@@ -815,8 +831,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             slot.try_borrow()
                 .ok()
                 .and_then(|guard| {
-                    guard
-                        .get(&key)
+                    find_window(&guard, key)
                         .and_then(|win| win.scene.as_ref())
                         .map(|scene| scene.child_brush())
                 })
@@ -837,8 +852,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     if msg == WM_TIMER {
         let dirty = WINDOWS.with(|slot| {
-            slot.borrow_mut()
-                .get_mut(&key)
+            find_window_mut(&mut slot.borrow_mut(), key)
                 .and_then(|win| win.scene.as_mut())
                 .is_some_and(|scene| scene.idle())
         });
@@ -852,8 +866,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi = if dpi >= 96 { dpi } else { 96 };
         let Some((width, height)) = WINDOWS.with(|slot| {
-            slot.borrow()
-                .get(&key)
+            find_window(&slot.borrow(), key)
                 .and_then(|win| win.scene.as_ref())
                 .map(|scene| scene.min_size())
         }) else {
@@ -885,7 +898,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let light = system_light();
         let contrast = system_contrast();
         WINDOWS.with(|slot| {
-            if let Some(win) = slot.borrow_mut().get_mut(&key) {
+            if let Some(win) = find_window_mut(&mut slot.borrow_mut(), key) {
                 if let Some(scene) = win.scene.as_mut() {
                     scene.set_system_light(light);
                     scene.set_system_contrast(contrast);
@@ -897,8 +910,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     if msg == WM_SETCURSOR {
         let text = WINDOWS.with(|slot| {
-            slot.borrow()
-                .get(&key)
+            find_window(&slot.borrow(), key)
                 .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.text_cursor())
         });
@@ -911,8 +923,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         let hand = WINDOWS.with(|slot| {
-            slot.borrow()
-                .get(&key)
+            find_window(&slot.borrow(), key)
                 .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.hand_cursor())
         });
@@ -927,6 +938,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: forwards the untouched message parameters to the default window procedure.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+    #[cfg(feature = "file-drop")]
     if msg == WM_DROPFILES {
         handle_drop_files(hwnd, wparam);
         return LRESULT(0);
@@ -936,8 +948,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         msg,
         WM_IME_SETCONTEXT | WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
     ) && WINDOWS.with(|slot| {
-        slot.borrow()
-            .get(&key)
+        find_window(&slot.borrow(), key)
             .and_then(|win| win.scene.as_ref())
             .is_some_and(|scene| scene.inline_ime())
     });
@@ -968,8 +979,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_SYSKEYDOWN {
         let modifiers = current_modifiers();
         let handled = WINDOWS.with(|slot| {
-            slot.borrow_mut()
-                .get_mut(&key)
+            find_window_mut(&mut slot.borrow_mut(), key)
                 .and_then(|win| win.scene.as_mut())
                 .is_some_and(|scene| scene.key_input(wparam.0 as u16, modifiers))
         });
@@ -1013,7 +1023,7 @@ fn on_dpi(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let suggested = unsafe { *(lparam.0 as *const RECT) };
     let design = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let win = guard.get_mut(&key)?;
+        let win = find_window_mut(&mut guard, key)?;
         win.render_dpi = dpi;
         win.target = None;
         if let Some(scene) = win.scene.as_mut() {
@@ -1033,7 +1043,7 @@ fn sync_preferred_dpi(hwnd: HWND) -> bool {
     let key = hwnd.0 as isize;
     let found = WINDOWS.with(|slot| {
         let guard = slot.borrow();
-        let win = guard.get(&key)?;
+        let win = find_window(&guard, key)?;
         Some((
             win.scene.as_ref()?.preferred_dpi()?.max(96),
             win.render_dpi,
@@ -1047,7 +1057,7 @@ fn sync_preferred_dpi(hwnd: HWND) -> bool {
         return false;
     }
     WINDOWS.with(|slot| {
-        if let Some(win) = slot.borrow_mut().get_mut(&key) {
+        if let Some(win) = find_window_mut(&mut slot.borrow_mut(), key) {
             win.render_dpi = desired;
             win.target = None;
         }
@@ -1061,16 +1071,14 @@ fn sync_preferred_dpi(hwnd: HWND) -> bool {
 fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     let key = hwnd.0 as isize;
     let dpi = WINDOWS.with(|slot| {
-        slot.borrow()
-            .get(&key)
+        find_window(&slot.borrow(), key)
             .map(|win| win.render_dpi)
             .unwrap_or(96)
     });
     let (x, y) = pointer(lparam, dpi);
     if msg == WM_LBUTTONDOWN {
         let inline = WINDOWS.with(|slot| {
-            slot.borrow()
-                .get(&key)
+            find_window(&slot.borrow(), key)
                 .and_then(|win| win.scene.as_ref())
                 .is_some_and(|scene| scene.inline_ime())
         });
@@ -1097,7 +1105,7 @@ fn handle_input(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
     }
     let dirty = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(win) = guard.get_mut(&key) else {
+        let Some(win) = find_window_mut(&mut guard, key) else {
             return false;
         };
         let Some(scene) = win.scene.as_mut() else {
@@ -1211,10 +1219,8 @@ fn handle_ime(hwnd: HWND, msg: u32, lparam: LPARAM) {
     }
     let key = hwnd.0 as isize;
     WINDOWS.with(|slot| {
-        if let Some(scene) = slot
-            .borrow_mut()
-            .get_mut(&key)
-            .and_then(|win| win.scene.as_mut())
+        if let Some(scene) =
+            find_window_mut(&mut slot.borrow_mut(), key).and_then(|win| win.scene.as_mut())
         {
             if let Some(text) = committed {
                 scene.ime_commit(&text);
@@ -1231,7 +1237,7 @@ fn sync_ime_window(hwnd: HWND) {
     let key = hwnd.0 as isize;
     let found = WINDOWS.with(|slot| {
         let guard = slot.borrow();
-        let win = guard.get(&key)?;
+        let win = find_window(&guard, key)?;
         let caret = win.scene.as_ref()?.ime_caret()?;
         let mut font = LOGFONTW::default();
         let shared_guard = SHARED.with(|s| {
@@ -1300,7 +1306,7 @@ fn tick(hwnd: HWND) {
     let now = Instant::now();
     let still = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(win) = guard.get_mut(&key) else {
+        let Some(win) = find_window_mut(&mut guard, key) else {
             return false;
         };
         let elapsed = now.saturating_duration_since(win.last_tick).as_secs_f32();
@@ -1342,7 +1348,7 @@ fn resize_target(hwnd: HWND) {
     }
     WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(win) = guard.get_mut(&key) else {
+        let Some(win) = find_window_mut(&mut guard, key) else {
             return;
         };
         if let Some(target) = win.target.clone() {
@@ -1369,7 +1375,7 @@ fn paint_window(hwnd: HWND) {
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     let (quit, events) = WINDOWS.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let Some(win) = guard.get_mut(&key) else {
+        let Some(win) = find_window_mut(&mut guard, key) else {
             return (false, None);
         };
         if ensure_target(win, hwnd).is_err() {
@@ -1400,14 +1406,6 @@ fn paint_window(hwnd: HWND) {
         let height = to_dip(px_h as i32, dpi);
         // SAFETY: BeginDraw and EndDraw are paired.
         unsafe { target.BeginDraw() };
-        let shared_fonts = SHARED.with(|s| {
-            let b = s.borrow();
-            b.as_ref().map(|sh| {
-                // Fonts holds cloned COM pointers; keep borrow scoped via ref inside closure.
-                sh.fonts.title.clone()
-            })
-        });
-        let _ = shared_fonts;
         SHARED.with(|s| {
             let shared = s.borrow();
             let Some(shared) = shared.as_ref() else {

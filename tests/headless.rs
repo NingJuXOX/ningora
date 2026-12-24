@@ -476,15 +476,12 @@ fn wrap_row_and_auto_grid_reflow_on_resize() -> ningora::Result<()> {
 }
 
 #[test]
-fn context_menu_double_click_shortcuts_drop_files_and_open_window() -> ningora::Result<()> {
-    use std::path::PathBuf;
-
+fn context_menu_double_click_shortcuts_and_open_window() -> ningora::Result<()> {
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {
         Context,
         Double,
         Shortcut,
-        Dropped(Vec<PathBuf>),
         OpenChild,
     }
     #[derive(Default)]
@@ -497,7 +494,6 @@ fn context_menu_double_click_shortcuts_drop_files_and_open_window() -> ningora::
         .on_key(|vk, mods| {
             (vk == 0x4B && mods.ctrl && mods.alt && !mods.shift).then_some(Msg::Shortcut)
         })
-        .on_drop_files(|paths| Some(Msg::Dropped(paths)))
         .view(|_| {
             col![View::button("Target", Msg::OpenChild)
                 .key("target")
@@ -509,7 +505,6 @@ fn context_menu_double_click_shortcuts_drop_files_and_open_window() -> ningora::
             Msg::Context => state.events.push("context".into()),
             Msg::Double => state.events.push("double".into()),
             Msg::Shortcut => state.events.push("shortcut".into()),
-            Msg::Dropped(paths) => state.events.push(format!("drop:{}", paths.len())),
             Msg::OpenChild => {
                 let child = App::new("Inspector", ())
                     .size(280, 200)
@@ -531,12 +526,27 @@ fn context_menu_double_click_shortcuts_drop_files_and_open_window() -> ningora::
             ..Modifiers::default()
         }
     ));
-    app.drop_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
     app.click("target")?;
-    assert_eq!(
-        app.state().events,
-        ["context", "double", "shortcut", "drop:2"]
-    );
+    assert_eq!(app.state().events, ["context", "double", "shortcut"]);
     assert_eq!(app.opened_windows(), ["Inspector"]);
     Ok(())
+}
+
+#[cfg(feature = "file-drop")]
+#[test]
+fn file_drop_emits_dropped_paths() {
+    use std::path::PathBuf;
+
+    let mut app = App::new("Drop", Vec::<PathBuf>::new())
+        .size(360, 240)
+        .on_drop_files(Some)
+        .view(|_| View::text("Drop here"))
+        .update(|state, paths| *state = paths)
+        .test();
+
+    app.drop_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+    assert_eq!(
+        *app.state(),
+        [PathBuf::from("a.txt"), PathBuf::from("b.txt")]
+    );
 }

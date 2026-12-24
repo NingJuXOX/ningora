@@ -230,6 +230,41 @@ pub(super) struct ActiveModal<M> {
     pub(super) scroll_max: f32,
 }
 
+pub(super) fn vec_map_get<'a, K: PartialEq, V>(map: &'a [(K, V)], key: &K) -> Option<&'a V> {
+    map.iter().find_map(|(k, v)| (k == key).then_some(v))
+}
+
+pub(super) fn vec_map_get_mut<'a, K: PartialEq, V>(
+    map: &'a mut [(K, V)],
+    key: &K,
+) -> Option<&'a mut V> {
+    map.iter_mut().find_map(|(k, v)| (k == key).then_some(v))
+}
+
+pub(super) fn vec_map_insert<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
+    if let Some(existing) = vec_map_get_mut(map, &key) {
+        *existing = value;
+    } else {
+        map.push((key, value));
+    }
+}
+
+pub(super) fn vec_map_or_insert_with<K: PartialEq, V>(
+    map: &mut Vec<(K, V)>,
+    key: K,
+    make: impl FnOnce() -> V,
+) -> &mut V {
+    let pos = match map.iter().position(|(k, _)| *k == key) {
+        Some(pos) => pos,
+        None => {
+            let pos = map.len();
+            map.push((key, make()));
+            pos
+        }
+    };
+    &mut map[pos].1
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScrollAreaState {
     pub(super) offset: f32,
@@ -237,6 +272,13 @@ pub(super) struct ScrollAreaState {
     pub(super) bounds: Rect,
     pub(super) viewport: Rect,
     pub(super) content_h: f32,
+}
+
+pub(super) struct ScrollAreaEntry {
+    pub(super) id: NodeId,
+    pub(super) key: Option<String>,
+    pub(super) state: ScrollAreaState,
+    pub(super) seen: bool,
 }
 
 #[cfg(feature = "virtual-list")]
@@ -275,15 +317,15 @@ pub struct Ui<M> {
     pub(super) last_layout: Option<LayoutBox>,
     pub(super) prepared_at: Option<Instant>,
     pub(super) events: Vec<UiEvent<M>>,
-    pub(super) text_cursors: HashMap<NodeId, TextCursor>,
+    pub(super) text_cursors: Vec<(NodeId, TextCursor)>,
     #[cfg(feature = "text-area")]
-    pub(super) text_edits: HashMap<NodeId, TextEdit>,
+    pub(super) text_edits: Vec<(NodeId, TextEdit)>,
     pub(super) scroll_y: f32,
     pub(super) scroll_max: f32,
     pub(super) hit_clip: Option<Rect>,
     pub(super) text_caret: Option<Rect>,
     pub(super) preedit: Option<(NodeId, String, usize)>,
-    pub(super) tooltips: HashMap<NodeId, (String, Rect)>,
+    pub(super) tooltips: Vec<(NodeId, (String, Rect))>,
     pub(super) context_menus: Vec<(NodeId, Rect, Rc<M>)>,
     pub(super) double_clicks: Vec<(NodeId, Rect, Rc<M>)>,
     pub(super) tooltip_target: Option<NodeId>,
@@ -293,12 +335,10 @@ pub struct Ui<M> {
     pub(super) modal: Option<ActiveModal<M>>,
     #[cfg(feature = "dialog")]
     pub(super) modal_saved_focus: Option<NodeId>,
-    pub(super) scroll_areas: HashMap<NodeId, ScrollAreaState>,
-    pub(super) scroll_area_order: Vec<NodeId>,
-    pub(super) scroll_area_keys: HashMap<String, NodeId>,
-    pub(super) control_scroll_parent: HashMap<NodeId, NodeId>,
+    pub(super) scroll_areas: Vec<ScrollAreaEntry>,
+    pub(super) control_scroll_parent: Vec<(NodeId, NodeId)>,
     #[cfg(feature = "virtual-list")]
-    pub(super) virtual_lists: HashMap<NodeId, VirtualListCache>,
+    pub(super) virtual_lists: Vec<(NodeId, VirtualListCache)>,
 }
 
 impl<M> Ui<M> {
@@ -323,15 +363,15 @@ impl<M> Ui<M> {
             last_layout: None,
             prepared_at: None,
             events: Vec::new(),
-            text_cursors: HashMap::new(),
+            text_cursors: Vec::new(),
             #[cfg(feature = "text-area")]
-            text_edits: HashMap::new(),
+            text_edits: Vec::new(),
             scroll_y: 0.0,
             scroll_max: 0.0,
             hit_clip: None,
             text_caret: None,
             preedit: None,
-            tooltips: HashMap::new(),
+            tooltips: Vec::new(),
             context_menus: Vec::new(),
             double_clicks: Vec::new(),
             tooltip_target: None,
@@ -341,25 +381,27 @@ impl<M> Ui<M> {
             modal: None,
             #[cfg(feature = "dialog")]
             modal_saved_focus: None,
-            scroll_areas: HashMap::new(),
-            scroll_area_order: Vec::new(),
-            scroll_area_keys: HashMap::new(),
-            control_scroll_parent: HashMap::new(),
+            scroll_areas: Vec::new(),
+            control_scroll_parent: Vec::new(),
             #[cfg(feature = "virtual-list")]
-            virtual_lists: HashMap::new(),
+            virtual_lists: Vec::new(),
         }
     }
 
     /// Vertical scroll offset of a keyed `scroll_area` or `virtual_list`.
     pub fn scroll_area_offset(&self, key: &str) -> Option<f32> {
-        let id = self.scroll_area_keys.get(key)?;
-        self.scroll_areas.get(id).map(|state| state.offset)
+        self.scroll_areas
+            .iter()
+            .find(|entry| entry.key.as_deref() == Some(key))
+            .map(|entry| entry.state.offset)
     }
 
     /// Maximum vertical scroll offset of a keyed `scroll_area` or `virtual_list`.
     pub fn scroll_area_max(&self, key: &str) -> Option<f32> {
-        let id = self.scroll_area_keys.get(key)?;
-        self.scroll_areas.get(id).map(|state| state.max)
+        self.scroll_areas
+            .iter()
+            .find(|entry| entry.key.as_deref() == Some(key))
+            .map(|entry| entry.state.max)
     }
 
     /// Currently visible hover tooltip text and anchor rectangle, if revealed.
@@ -524,7 +566,9 @@ impl<M> Ui<M> {
         if let Some(hit) = self.hit_at_point(self.pointer.0, self.pointer.1) {
             if hit.kind == HitKind::TextArea {
                 let value = self.area_value(hit.id);
-                if let (Some(value), Some(edit)) = (value, self.text_edits.get_mut(&hit.id)) {
+                if let (Some(value), Some(edit)) =
+                    (value, vec_map_get_mut(&mut self.text_edits, &hit.id))
+                {
                     if edit.wheel(&value, self.pointer.0, self.pointer.1, delta) {
                         return true;
                     }
@@ -535,20 +579,27 @@ impl<M> Ui<M> {
         if delta != 0 {
             let direction = if delta > 0 { -1.0 } else { 1.0 };
             let step = nonneg_step(step);
-            for area_id in self.scroll_area_order.iter().rev().copied() {
-                let Some(state) = self.scroll_areas.get_mut(&area_id) else {
-                    continue;
-                };
-                if state.max <= 0.0 || !state.viewport.contains(self.pointer.0, self.pointer.1) {
+            let mut scrolled = None;
+            for entry in self.scroll_areas.iter_mut().rev() {
+                if entry.state.max <= 0.0
+                    || !entry
+                        .state
+                        .viewport
+                        .contains(self.pointer.0, self.pointer.1)
+                {
                     continue;
                 }
-                let next = (state.offset + direction * step).clamp(0.0, state.max);
-                let shift = state.offset - next;
+                let next = (entry.state.offset + direction * step).clamp(0.0, entry.state.max);
+                let shift = entry.state.offset - next;
                 if shift.abs() > 0.001 {
-                    state.offset = next;
-                    self.shift_scroll_area_children(area_id, shift);
-                    return true;
+                    entry.state.offset = next;
+                    scrolled = Some((entry.id, shift));
+                    break;
                 }
+            }
+            if let Some((area_id, shift)) = scrolled {
+                self.shift_scroll_area_children(area_id, shift);
+                return true;
             }
         }
         if self.scroll_max <= 0.0 {
@@ -588,7 +639,7 @@ impl<M> Ui<M> {
             pop.anchor_rect.y += shift;
             pop.bounds.y += shift;
         }
-        for (_, anchor) in self.tooltips.values_mut() {
+        for (_, (_, anchor)) in &mut self.tooltips {
             anchor.y += shift;
         }
         for (_, r, _) in &mut self.context_menus {
@@ -600,15 +651,15 @@ impl<M> Ui<M> {
         if let Some((_, anchor)) = self.tooltip_active.as_mut() {
             anchor.y += shift;
         }
-        for state in self.scroll_areas.values_mut() {
-            state.bounds.y += shift;
-            state.viewport.y += shift;
+        for entry in &mut self.scroll_areas {
+            entry.state.bounds.y += shift;
+            entry.state.viewport.y += shift;
         }
     }
 
     pub(super) fn shift_scroll_area_children(&mut self, area_id: NodeId, shift: f32) {
         let mut inside = Vec::new();
-        for (&ctrl_id, &parent_area) in &self.control_scroll_parent {
+        for &(ctrl_id, parent_area) in &self.control_scroll_parent {
             if parent_area == area_id {
                 inside.push(ctrl_id);
             }
@@ -616,18 +667,17 @@ impl<M> Ui<M> {
         if inside.is_empty() {
             return;
         }
-        let set: HashSet<NodeId> = inside.into_iter().collect();
         for hit in &mut self.hits {
-            if set.contains(&hit.id) {
+            if inside.contains(&hit.id) {
                 hit.rect.y += shift;
             }
         }
         for (&ctrl_id, control) in &mut self.controls {
-            if set.contains(&ctrl_id) {
+            if inside.contains(&ctrl_id) {
                 control.bounds.y += shift;
             }
         }
-        if self.focus.is_some_and(|f| set.contains(&f)) {
+        if self.focus.is_some_and(|f| inside.contains(&f)) {
             if let Some(caret) = self.text_caret.as_mut() {
                 caret.y += shift;
             }
@@ -638,13 +688,14 @@ impl<M> Ui<M> {
     /// when it fits. Oversized controls align to the top so their upper part
     /// remains reachable. Uses the full bounds recorded by the latest layout.
     pub(super) fn reveal_focus(&mut self, id: NodeId) {
-        if let Some(&area_id) = self.control_scroll_parent.get(&id) {
-            if let (Some(entry), Some(state)) =
-                (self.controls.get(&id), self.scroll_areas.get_mut(&area_id))
-            {
+        if let Some(&area_id) = vec_map_get(&self.control_scroll_parent, &id) {
+            if let (Some(entry), Some(area_entry)) = (
+                self.controls.get(&id),
+                self.scroll_areas.iter_mut().find(|e| e.id == area_id),
+            ) {
                 let bounds = entry.bounds;
-                let area_bounds = state.bounds;
-                if state.max > 0.0 && area_bounds.h > 0.0 {
+                let area_bounds = area_entry.state.bounds;
+                if area_entry.state.max > 0.0 && area_bounds.h > 0.0 {
                     let margin = 8.0_f32.min(area_bounds.h / 4.0);
                     let top = area_bounds.y + margin;
                     let bottom = area_bounds.bottom() - margin;
@@ -656,9 +707,10 @@ impl<M> Ui<M> {
                         0.0
                     };
                     if delta != 0.0 {
-                        let next = (state.offset + delta).clamp(0.0, state.max);
-                        let shift = state.offset - next;
-                        state.offset = next;
+                        let next =
+                            (area_entry.state.offset + delta).clamp(0.0, area_entry.state.max);
+                        let shift = area_entry.state.offset - next;
+                        area_entry.state.offset = next;
                         if shift.abs() > 0.001 {
                             self.shift_scroll_area_children(area_id, shift);
                         }

@@ -14,7 +14,8 @@ impl<M> Ui<M> {
             return;
         };
         let caret = widgets::caret_index(value, hit.rect, x).min(value.chars().count());
-        self.text_cursors.insert(
+        vec_map_insert(
+            &mut self.text_cursors,
             id,
             TextCursor {
                 caret,
@@ -28,7 +29,7 @@ impl<M> Ui<M> {
         let Some(value) = self.area_value(id) else {
             return;
         };
-        if let Some(edit) = self.text_edits.get_mut(&id) {
+        if let Some(edit) = vec_map_get_mut(&mut self.text_edits, &id) {
             if dragging {
                 edit.drag(&value, x, y);
             } else {
@@ -47,7 +48,8 @@ impl<M: Clone> Ui<M> {
     }
 
     pub(super) fn set_text_value(&mut self, id: NodeId, value: String, caret: usize) {
-        self.text_cursors.insert(
+        vec_map_insert(
+            &mut self.text_cursors,
             id,
             TextCursor {
                 caret,
@@ -104,11 +106,7 @@ impl<M: Clone> Ui<M> {
         let Some(current) = self.text_value(id) else {
             return;
         };
-        if self
-            .text_cursors
-            .get(&id)
-            .is_some_and(|cursor| cursor.selected_all)
-        {
+        if vec_map_get(&self.text_cursors, &id).is_some_and(|cursor| cursor.selected_all) {
             let len = incoming.len();
             self.set_text_value(id, incoming.into_iter().collect(), len);
             return;
@@ -118,10 +116,8 @@ impl<M: Clone> Ui<M> {
         }
         let mut chars: Vec<char> = current.chars().collect();
         let len = chars.len();
-        let mut caret = self
-            .text_cursors
-            .get(&id)
-            .map_or(len, |cursor| cursor.caret.min(len));
+        let mut caret =
+            vec_map_get(&self.text_cursors, &id).map_or(len, |cursor| cursor.caret.min(len));
         for ch in incoming {
             chars.insert(caret, ch);
             caret += 1;
@@ -147,7 +143,7 @@ impl<M: Clone> Ui<M> {
                 let Some(mut value) = self.area_value(id) else {
                     return true;
                 };
-                if let Some(edit) = self.text_edits.get_mut(&id) {
+                if let Some(edit) = vec_map_get_mut(&mut self.text_edits, &id) {
                     let before = value.clone();
                     edit.insert(&mut value, ch);
                     if value != before {
@@ -183,7 +179,7 @@ impl<M: Clone> Ui<M> {
             if let Some(id) = self.focus {
                 #[cfg(feature = "text-area")]
                 if let Some(mut value) = self.area_value(id) {
-                    if let Some(edit) = self.text_edits.get_mut(&id) {
+                    if let Some(edit) = vec_map_get_mut(&mut self.text_edits, &id) {
                         let before = value.clone();
                         edit.insert_text(&mut value, text);
                         if value != before {
@@ -211,7 +207,7 @@ impl<M: Clone> Ui<M> {
             let Some(mut value) = self.area_value(id) else {
                 return true;
             };
-            let Some(edit) = self.text_edits.get_mut(&id) else {
+            let Some(edit) = vec_map_get_mut(&mut self.text_edits, &id) else {
                 return true;
             };
             let before = value.clone();
@@ -236,7 +232,8 @@ impl<M: Clone> Ui<M> {
             match vk {
                 0x41 => {
                     let caret = self.text_value(id).map_or(0, |value| value.chars().count());
-                    self.text_cursors.insert(
+                    vec_map_insert(
+                        &mut self.text_cursors,
                         id,
                         TextCursor {
                             caret,
@@ -246,9 +243,7 @@ impl<M: Clone> Ui<M> {
                     return true;
                 }
                 0x43 => {
-                    if self
-                        .text_cursors
-                        .get(&id)
+                    if vec_map_get(&self.text_cursors, &id)
                         .is_some_and(|cursor| cursor.selected_all)
                     {
                         if let Some(value) = self.text_value(id) {
@@ -273,11 +268,7 @@ impl<M: Clone> Ui<M> {
         const HOME: u16 = 0x24;
         const END: u16 = 0x23;
         if matches!(vk, BACK | DELETE) {
-            if self
-                .text_cursors
-                .get(&id)
-                .is_some_and(|cursor| cursor.selected_all)
-            {
+            if vec_map_get(&self.text_cursors, &id).is_some_and(|cursor| cursor.selected_all) {
                 self.set_text_value(id, String::new(), 0);
                 return true;
             }
@@ -285,9 +276,7 @@ impl<M: Clone> Ui<M> {
                 return false;
             };
             let mut chars: Vec<char> = value.chars().collect();
-            let caret = self
-                .text_cursors
-                .get(&id)
+            let caret = vec_map_get(&self.text_cursors, &id)
                 .map_or(chars.len(), |cursor| cursor.caret.min(chars.len()));
             let remove = match vk {
                 BACK if caret > 0 => Some(caret - 1),
@@ -303,7 +292,7 @@ impl<M: Clone> Ui<M> {
         }
         if matches!(vk, LEFT | RIGHT | HOME | END) {
             let len = self.text_value(id).map_or(0, |value| value.chars().count());
-            let cursor = self.text_cursors.entry(id).or_insert(TextCursor {
+            let cursor = vec_map_or_insert_with(&mut self.text_cursors, id, || TextCursor {
                 caret: len,
                 selected_all: false,
             });

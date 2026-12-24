@@ -13,6 +13,7 @@ use crate::interact::Modifiers;
 use crate::ui::{Size2, View};
 use crate::{frame, ThemeMode, ThemeTokens, ACCENTS};
 use std::any::Any;
+#[cfg(feature = "file-drop")]
 use std::path::PathBuf;
 
 /// A state value, a view function and a message handler on the UI thread.
@@ -43,6 +44,7 @@ type Update<S, M> = Box<dyn FnMut(&mut S, M, &mut Context<M>)>;
 pub type BoxedApp<S, M> = App<S, Build<S, M>, Update<S, M>>;
 
 pub(super) type KeyHandler<M> = Box<dyn Fn(u16, Modifiers) -> Option<M>>;
+#[cfg(feature = "file-drop")]
 pub(super) type DropHandler<M> = Box<dyn Fn(Vec<PathBuf>) -> Option<M>>;
 
 struct Options {
@@ -56,6 +58,7 @@ struct Options {
     backdrop: frame::Backdrop,
     debug: bool,
     on_key: Option<Box<dyn Any>>,
+    #[cfg(feature = "file-drop")]
     on_drop_files: Option<Box<dyn Any>>,
 }
 
@@ -74,6 +77,7 @@ impl<S> App<S> {
                 backdrop: frame::Backdrop::None,
                 debug: false,
                 on_key: None,
+                #[cfg(feature = "file-drop")]
                 on_drop_files: None,
             },
             state,
@@ -185,7 +189,8 @@ impl<S, V, U> App<S, V, U> {
         self
     }
 
-    /// Enable OS file drag-and-drop and emit a message with dropped paths.
+    /// Enable OS file drag-and-drop and emit a message with dropped paths (`file-drop` feature).
+    #[cfg(feature = "file-drop")]
     pub fn on_drop_files<M: 'static>(
         mut self,
         handler: impl Fn(Vec<PathBuf>) -> Option<M> + 'static,

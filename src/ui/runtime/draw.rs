@@ -310,7 +310,11 @@ impl<M> Ui<M> {
             #[cfg(feature = "dialog")]
             NodeKind::Modal { .. } => {}
             NodeKind::ScrollArea => {
-                let state = self.scroll_areas.get(&id).copied();
+                let state = self
+                    .scroll_areas
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.state);
                 let offset = state.map_or(0.0, |s| s.offset);
                 if let (Some(child), Some(child_layout)) =
                     (view.children.first(), layout.children.first())
@@ -345,10 +349,12 @@ impl<M> Ui<M> {
             }
             #[cfg(feature = "virtual-list")]
             NodeKind::VirtualList { render_row, .. } => {
-                let state = self.scroll_areas.get(&id).copied();
-                let cached = self
-                    .virtual_lists
-                    .get(&id)
+                let state = self
+                    .scroll_areas
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.state);
+                let cached = vec_map_get(&self.virtual_lists, &id)
                     .map(|c| (c.first, c.stride, c.pad_left, c.pad_top, c.layouts.clone()));
                 if let (Some(state), Some((first, stride, pad_left, pad_top, layouts))) =
                     (state, cached)
@@ -559,8 +565,7 @@ impl<M> Ui<M> {
                 let visual = self.visual(id, disabled);
                 let editing = !disabled && self.focus == Some(id);
                 let caret = editing.then(|| {
-                    self.text_cursors
-                        .get(&id)
+                    vec_map_get(&self.text_cursors, &id)
                         .map_or(value.chars().count(), |cursor| cursor.caret)
                         .min(value.chars().count())
                 });
@@ -569,7 +574,8 @@ impl<M> Ui<M> {
                     .as_ref()
                     .filter(|(owner, _, _)| *owner == id)
                     .map(|(_, text, cursor)| {
-                        let selected = self.text_cursors.get(&id).is_some_and(|c| c.selected_all);
+                        let selected =
+                            vec_map_get(&self.text_cursors, &id).is_some_and(|c| c.selected_all);
                         preedit_preview(value, caret.unwrap_or(0), selected, text, *cursor)
                     });
                 let (value, caret) = preview
@@ -588,11 +594,12 @@ impl<M> Ui<M> {
                 if let Some((_, text, _)) =
                     self.preedit.as_ref().filter(|(owner, _, _)| *owner == id)
                 {
-                    let selected = self.text_cursors.get(&id).is_some_and(|c| c.selected_all);
+                    let selected =
+                        vec_map_get(&self.text_cursors, &id).is_some_and(|c| c.selected_all);
                     let start = if selected {
                         0
                     } else {
-                        self.text_cursors.get(&id).map_or(0, |c| c.caret)
+                        vec_map_get(&self.text_cursors, &id).map_or(0, |c| c.caret)
                     };
                     let left = rect.x + 12.0 + paint::text_prefix_width(value, start);
                     let right = rect.x
@@ -613,9 +620,7 @@ impl<M> Ui<M> {
                 }
                 if let Some(index) = caret {
                     let x = rect.x + 12.0 + paint::text_prefix_width(value, index);
-                    if self
-                        .text_cursors
-                        .get(&id)
+                    if vec_map_get(&self.text_cursors, &id)
                         .is_some_and(|cursor| cursor.selected_all)
                         && !value.is_empty()
                         && preview.is_none()
@@ -650,7 +655,7 @@ impl<M> Ui<M> {
                     palette,
                     hits: &mut scratch,
                 };
-                let edit = self.text_edits.entry(id).or_default();
+                let edit = vec_map_or_insert_with(&mut self.text_edits, id, TextEdit::default);
                 let mut preview = self
                     .preedit
                     .as_ref()

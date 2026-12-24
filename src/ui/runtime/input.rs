@@ -12,7 +12,7 @@ impl<M> Ui<M> {
             self.set_channel(id, CH_HOVER, 1.0, HOVER);
         }
         self.hovered = next;
-        let tip = next.and_then(|id| self.tooltips.get(&id).cloned().map(|v| (id, v)));
+        let tip = next.and_then(|id| vec_map_get(&self.tooltips, &id).cloned().map(|v| (id, v)));
         if let Some((id, (text, anchor))) = tip {
             #[cfg(feature = "dialog")]
             if self.modal.is_some() {
@@ -41,7 +41,7 @@ impl<M> Ui<M> {
         }
         self.preedit = None;
         if let Some(old) = self.focus.take() {
-            if let Some(cursor) = self.text_cursors.get_mut(&old) {
+            if let Some(cursor) = vec_map_get_mut(&mut self.text_cursors, &old) {
                 cursor.selected_all = false;
             }
             self.set_channel(old, CH_FOCUS, 0.0, FOCUS);
@@ -51,7 +51,7 @@ impl<M> Ui<M> {
                 .get(&old)
                 .is_some_and(|entry| matches!(entry.kind, ControlKind::TextArea { .. }))
             {
-                if let Some(edit) = self.text_edits.get_mut(&old) {
+                if let Some(edit) = vec_map_get_mut(&mut self.text_edits, &old) {
                     edit.clear_selection();
                 }
             }

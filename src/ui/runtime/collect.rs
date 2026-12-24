@@ -108,8 +108,9 @@ impl<M> Ui<M> {
         self.tooltips.clear();
         self.context_menus.clear();
         self.double_clicks.clear();
-        self.scroll_area_order.clear();
-        self.scroll_area_keys.clear();
+        for area in &mut self.scroll_areas {
+            area.seen = false;
+        }
         self.control_scroll_parent.clear();
         #[cfg(feature = "virtual-list")]
         self.virtual_lists.clear();
@@ -297,9 +298,11 @@ impl<M> Ui<M> {
             }
         }
         // Keep tooltip target synchronized with the currently hovered node.
-        let tip_entry = self
-            .hovered
-            .and_then(|id| self.tooltips.get(&id).cloned().map(|val| (id, val)));
+        let tip_entry = self.hovered.and_then(|id| {
+            vec_map_get(&self.tooltips, &id)
+                .cloned()
+                .map(|val| (id, val))
+        });
         if let Some((id, (text, anchor))) = tip_entry {
             if self.tooltip_target != Some(id) {
                 self.tooltip_target = Some(id);
@@ -326,18 +329,17 @@ impl<M> Ui<M> {
                 .retain_controls(|id| id == TOOLTIP_TRACK_ID || live.contains(&id));
         }
         #[cfg(feature = "text-area")]
-        self.text_edits.retain(|id, _| {
+        self.text_edits.retain(|(id, _)| {
             self.controls
                 .get(id)
                 .is_some_and(|c| matches!(c.kind, ControlKind::TextArea { .. }))
         });
-        self.text_cursors.retain(|id, _| {
+        self.text_cursors.retain(|(id, _)| {
             self.controls
                 .get(id)
                 .is_some_and(|c| matches!(c.kind, ControlKind::TextInput { .. }))
         });
-        let live_areas: HashSet<NodeId> = self.scroll_area_order.iter().copied().collect();
-        self.scroll_areas.retain(|id, _| live_areas.contains(id));
+        self.scroll_areas.retain(|area| area.seen);
     }
 
     #[allow(clippy::too_many_arguments, clippy::only_used_in_recursion)]
@@ -473,16 +475,14 @@ impl<M> Ui<M> {
             let mut described = self.describe_node(view, id, parent_id, rect);
             described.enabled &= !(parent_disabled || view.disabled);
             self.accessibility.push(described);
-            if let Some(key) = &view.key {
-                self.scroll_area_keys.insert(key.clone(), id);
-            }
             let content_h =
                 layout.children.first().map_or(0.0, |c| c.rect.h) + view.style.padding.vertical();
             let max = (content_h - rect.h).max(0.0);
             let offset = self
                 .scroll_areas
-                .get(&id)
-                .map_or(0.0, |s| s.offset)
+                .iter()
+                .find(|entry| entry.id == id)
+                .map_or(0.0, |entry| entry.state.offset)
                 .clamp(0.0, max);
             let clipped = self
                 .hit_clip
@@ -509,17 +509,21 @@ impl<M> Ui<M> {
                 );
             }
             self.hit_clip = prev_clip;
-            self.scroll_areas.insert(
+            if let Some(pos) = self.scroll_areas.iter().position(|entry| entry.id == id) {
+                self.scroll_areas.remove(pos);
+            }
+            self.scroll_areas.push(ScrollAreaEntry {
                 id,
-                ScrollAreaState {
+                key: view.key.clone(),
+                state: ScrollAreaState {
                     offset,
                     max,
                     bounds: rect,
                     viewport: clipped.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
                     content_h,
                 },
-            );
-            self.scroll_area_order.push(id);
+                seen: true,
+            });
             return;
         }
 
@@ -552,9 +556,6 @@ impl<M> Ui<M> {
             let mut described = self.describe_node(view, id, parent_id, rect);
             described.enabled &= !(parent_disabled || view.disabled);
             self.accessibility.push(described);
-            if let Some(key) = &view.key {
-                self.scroll_area_keys.insert(key.clone(), id);
-            }
             let pad = view.style.padding;
             let gap = view.style.gap.max(0.0);
             let item_h = item_height.max(1.0);
@@ -568,8 +569,9 @@ impl<M> Ui<M> {
             let max = (content_h - rect.h).max(0.0);
             let offset = self
                 .scroll_areas
-                .get(&id)
-                .map_or(0.0, |s| s.offset)
+                .iter()
+                .find(|entry| entry.id == id)
+                .map_or(0.0, |entry| entry.state.offset)
                 .clamp(0.0, max);
             let inner_w = (rect.w - pad.horizontal()).max(1.0);
             let raw_first = ((offset - pad.top) / stride).floor().max(0.0) as usize;
@@ -606,18 +608,23 @@ impl<M> Ui<M> {
                 layouts.push(row_layout);
             }
             self.hit_clip = prev_clip;
-            self.scroll_areas.insert(
+            if let Some(pos) = self.scroll_areas.iter().position(|entry| entry.id == id) {
+                self.scroll_areas.remove(pos);
+            }
+            self.scroll_areas.push(ScrollAreaEntry {
                 id,
-                ScrollAreaState {
+                key: view.key.clone(),
+                state: ScrollAreaState {
                     offset,
                     max,
                     bounds: rect,
                     viewport: clipped.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
                     content_h,
                 },
-            );
-            self.scroll_area_order.push(id);
-            self.virtual_lists.insert(
+                seen: true,
+            });
+            vec_map_insert(
+                &mut self.virtual_lists,
                 id,
                 VirtualListCache {
                     first,
@@ -700,7 +707,7 @@ impl<M> Ui<M> {
             } => {
                 let value = filter.clean(value);
                 let length = value.chars().count();
-                let cursor = self.text_cursors.entry(id).or_insert(TextCursor {
+                let cursor = vec_map_or_insert_with(&mut self.text_cursors, id, || TextCursor {
                     caret: length,
                     selected_all: false,
                 });
@@ -720,14 +727,12 @@ impl<M> Ui<M> {
                 on_change: Some(callback),
                 ..
             } => {
-                self.text_edits
-                    .entry(id)
-                    .or_insert_with(|| {
-                        let mut edit = TextEdit::new();
-                        edit.reset(value);
-                        edit
-                    })
-                    .set_bounds(rect);
+                vec_map_or_insert_with(&mut self.text_edits, id, || {
+                    let mut edit = TextEdit::new();
+                    edit.reset(value);
+                    edit
+                })
+                .set_bounds(rect);
                 Some((
                     ControlKind::TextArea {
                         value: value.clone(),
@@ -776,7 +781,7 @@ impl<M> Ui<M> {
                 .set_goal(TrackId::new(aid, CH_FOCUS), focus_goal, FOCUS);
             self.controls.insert(id, entry);
             if let Some(area_id) = active_scroll_area {
-                self.control_scroll_parent.insert(id, area_id);
+                vec_map_insert(&mut self.control_scroll_parent, id, area_id);
             }
             if !disabled {
                 let visible = self
@@ -789,7 +794,7 @@ impl<M> Ui<M> {
                         kind: hit_kind,
                     });
                     if let Some(tip) = &view.tooltip {
-                        self.tooltips.insert(id, (tip.clone(), visible));
+                        vec_map_insert(&mut self.tooltips, id, (tip.clone(), visible));
                     }
                 }
                 // Tab order includes controls outside the viewport. The full
